@@ -6,7 +6,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from api.infrastructure.config.settings import settings
-from api.domain.exceptions import DomainException, NotFoundError, ForbiddenError
+from api.domain.exceptions import (
+    ConflictError,
+    DomainException,
+    NotFoundError,
+    ForbiddenError,
+)
 from api.infrastructure.persistence.database import create_pool, close_pool
 from api.infrastructure.http.bank_router import router as bank_router
 from api.infrastructure.http.card_router import router as card_router
@@ -78,6 +83,11 @@ async def not_found_handler(request, exc):
 @app.exception_handler(ForbiddenError)
 async def forbidden_handler(request, exc):
     return JSONResponse(status_code=403, content={"detail": str(exc)})
+
+
+@app.exception_handler(ConflictError)
+async def conflict_handler(request, exc):
+    return JSONResponse(status_code=409, content={"detail": str(exc)})
 
 
 @app.exception_handler(DomainException)

@@ -10,6 +10,11 @@ class ForbiddenError(Exception):
         super().__init__(message)
 
 
+class ConflictError(Exception):
+    def __init__(self, message: str = "Resource already exists"):
+        super().__init__(message)
+
+
 class DomainException(Exception):
     def __init__(self, message: str):
         super().__init__(message)
