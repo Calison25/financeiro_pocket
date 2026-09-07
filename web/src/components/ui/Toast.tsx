@@ -1,19 +1,24 @@
 import { useEffect, useState, useSyncExternalStore } from "react"
 import { Icon } from "@/components/ui/Icon"
 
-type ToastKind = "loading" | "success" | "error"
+type ToastKind = "loading" | "success" | "error" | "action"
 
 interface Toast {
   id: number
   kind: ToastKind
   message: string
+  actionLabel?: string
+  onAction?: () => void | Promise<void>
 }
 
 type Listener = () => void
 
+const DEFAULT_ACTION_DURATION = 4200
+
 let _id = 0
 let _toasts: Toast[] = []
 let _busy = 0
+let _actionTimer: ReturnType<typeof setTimeout> | null = null
 const _listeners = new Set<Listener>()
 
 function emit() {
@@ -54,6 +59,15 @@ function setBusy(delta: number) {
   emit()
 }
 
+function clearPendingAction() {
+  if (_actionTimer) {
+    clearTimeout(_actionTimer)
+    _actionTimer = null
+  }
+  const pending = _toasts.find((t) => t.kind === "action")
+  if (pending) removeToast(pending.id)
+}
+
 export const toast = {
   success(message: string, opts?: { duration?: number }) {
     const id = ++_id
@@ -70,6 +84,19 @@ export const toast = {
   loading(message: string) {
     const id = ++_id
     pushToast({ id, kind: "loading", message })
+    return id
+  },
+  action(
+    message: string,
+    opts: { actionLabel: string; onAction: () => void | Promise<void>; duration?: number },
+  ) {
+    clearPendingAction()
+    const id = ++_id
+    pushToast({ id, kind: "action", message, actionLabel: opts.actionLabel, onAction: opts.onAction })
+    _actionTimer = setTimeout(() => {
+      _actionTimer = null
+      removeToast(id)
+    }, opts.duration ?? DEFAULT_ACTION_DURATION)
     return id
   },
   dismiss(id: number) {
@@ -94,6 +121,20 @@ export const toast = {
   },
 }
 
+async function handleAction(t: Toast) {
+  if (_actionTimer) {
+    clearTimeout(_actionTimer)
+    _actionTimer = null
+  }
+  removeToast(t.id)
+  try {
+    await t.onAction?.()
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Erro ao executar"
+    toast.error(msg)
+  }
+}
+
 export function ToastHost() {
   const { toasts, busy } = useSyncExternalStore(subscribe, getStableSnapshot, getStableSnapshot)
   const [mounted, setMounted] = useState(false)
@@ -105,13 +146,24 @@ export function ToastHost() {
   return (
     <>
       <div className={`progress-bar ${busy > 0 ? "active" : ""}`} />
-      <div className="toast-stack">
+      <div className="toast-stack" role="status" aria-live="polite">
         {toasts.map((t) => (
           <div key={t.id} className={`toast ${t.kind}`}>
             {t.kind === "loading" && <span className="spinner" />}
             {t.kind === "success" && <Icon name="check_circle" className="toast-icon" filled />}
             {t.kind === "error" && <Icon name="error" className="toast-icon" filled />}
+            {t.kind === "action" && <Icon name="check_circle" className="toast-icon" filled />}
             <span>{t.message}</span>
+            {t.kind === "action" && (
+              <button
+                type="button"
+                className="toast-action-btn"
+                aria-label={t.actionLabel}
+                onClick={() => handleAction(t)}
+              >
+                {t.actionLabel}
+              </button>
+            )}
           </div>
         ))}
       </div>

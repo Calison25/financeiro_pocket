@@ -10,7 +10,7 @@ export const CATEGORY_ICONS: Record<string, string> = {
   Compras: "shopping_bag",
   Serviços: "build",
   Investimentos: "trending_up",
-  Outros: "receipt_long",
+  Outros: "more_horiz",
 }
 
 export function categoryIconFor(cat: Category | null): string {

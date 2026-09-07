@@ -10,9 +10,10 @@ interface DialogProps {
   className?: string
   bodyClassName?: string
   footerClassName?: string
+  dismissible?: boolean
 }
 
-export function Dialog({ open, onClose, title, children, footer, className, bodyClassName, footerClassName }: DialogProps) {
+export function Dialog({ open, onClose, title, children, footer, className, bodyClassName, footerClassName, dismissible = true }: DialogProps) {
   useEffect(() => {
     if (open) document.body.style.overflow = "hidden"
     else document.body.style.overflow = ""
@@ -22,21 +23,22 @@ export function Dialog({ open, onClose, title, children, footer, className, body
   }, [open])
 
   useEffect(() => {
+    if (!open || !dismissible) return
     function handleKey(e: KeyboardEvent) {
       if (e.key === "Escape") onClose()
     }
-    if (open) window.addEventListener("keydown", handleKey)
+    window.addEventListener("keydown", handleKey)
     return () => window.removeEventListener("keydown", handleKey)
-  }, [open, onClose])
+  }, [open, dismissible, onClose])
 
   if (!open) return null
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={dismissible ? onClose : undefined}>
       <div className={`modal ${className ?? ""}`} onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <div className="modal-title">{title}</div>
-          <button className="icon-btn" onClick={onClose} title="Fechar">
+          <button type="button" className="icon-btn" onClick={onClose} title="Fechar" aria-label="Fechar">
             <Icon name="close" className="text-[16px]" />
           </button>
         </div>

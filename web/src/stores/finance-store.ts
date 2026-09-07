@@ -23,11 +23,16 @@ interface FinanceState {
   deleteCard: (id: string) => void
   addCategory: (name: string) => string
   addTransaction: (data: { card_id: string; description: string; amount: number; type: TransactionType; category_id?: string; custom_category_name?: string; date: string; transaction_date?: string; is_scheduled?: boolean; scheduled_date?: string; is_recurring?: boolean; notes?: string; installments?: number; is_bill?: boolean }) => Promise<void>
-  updateTransaction: (id: string, data: { description?: string; amount?: number; type?: TransactionType; category_id?: string | null; custom_category_name?: string; date?: string; notes?: string | null; is_recurring?: boolean; is_bill?: boolean; transaction_date?: string | null }, cascade?: boolean) => Promise<void>
+  updateTransaction: (id: string, data: { description?: string; amount?: number; type?: TransactionType; category_id?: string | null; custom_category_name?: string; date?: string; notes?: string | null; is_recurring?: boolean; is_bill?: boolean; transaction_date?: string | null }) => Promise<void>
+  updateTransactionGroup: (id: string, data: Record<string, unknown>, scope: "future" | "all") => Promise<void>
   deleteTransaction: (id: string) => Promise<void>
   deleteTransactionGroup: (id: string, scope: "all" | "future") => Promise<void>
   realizeTransaction: (id: string) => Promise<void>
   unrealizeTransaction: (id: string) => Promise<void>
+  setTransactionsRealized: (ids: string[], isRealized: boolean) => Promise<void>
+  duplicateTransaction: (id: string) => Promise<string>
+  duplicateTransactions: (ids: string[]) => Promise<string[]>
+  deleteTransactions: (ids: string[]) => Promise<void>
   getCardBalance: (cardId: string) => number
   getCardExpenses: (cardId: string) => number
   getCardExpensesByMonth: (cardId: string, month: string) => number
@@ -69,6 +74,22 @@ async function refreshLoadedTransactions(
   if (loadedMonths.size === 0) return null
   const { from, to } = monthsToRange([...loadedMonths])
   return api.transactions.list({ date_from: from, date_to: to })
+}
+
+// Insere cada cópia imediatamente após sua transação original, num único
+// passo pelo array. Usado por duplicateTransaction(s) — nunca via refetch,
+// que reordena por date/created_at DESC e jogaria a cópia pro topo do dia.
+function spliceCopiesAfterOriginals(
+  transactions: Transaction[],
+  copyByOriginalId: Map<string, Transaction>,
+): Transaction[] {
+  const next: Transaction[] = []
+  for (const t of transactions) {
+    next.push(t)
+    const copy = copyByOriginalId.get(t.id)
+    if (copy) next.push(copy)
+  }
+  return next
 }
 
 export const useFinanceStore = create<FinanceState>()((set, get) => ({
@@ -191,7 +212,16 @@ export const useFinanceStore = create<FinanceState>()((set, get) => ({
     set((s) => ({
       categories: [
         ...s.categories,
-        { id: tempId, name, icon: null, color: "#6B7280", is_default: false, user_id: null, household_id: null },
+        {
+          id: tempId,
+          name,
+          icon: null,
+          color: "#6B7280",
+          is_default: false,
+          is_other: false,
+          user_id: null,
+          household_id: null,
+        },
       ],
     }))
     api.categories.create({ name, color: "#6B7280" }).then(() => get().fetchMeta())
@@ -237,24 +267,103 @@ export const useFinanceStore = create<FinanceState>()((set, get) => ({
     if (fresh) set({ transactions: fresh })
   },
 
-  realizeTransaction: async (id) => {
-    const updated = await api.transactions.realize(id)
-    set((s) => ({
-      // O endpoint de update não devolve `classification`; recompõe localmente
-      // para a transação não sumir dos filtros/cards até o próximo refetch.
-      transactions: s.transactions.map((t) =>
-        t.id === id ? { ...t, ...updated, classification: classifyTransaction({ ...t, ...updated }) } : t,
-      ),
-    }))
+  updateTransactionGroup: async (id, data, scope) => {
+    await api.transactions.updateGroup(id, data, scope)
+    // Refetch obrigatório: o fanout da série pode atingir meses fora da
+    // view atual (ex.: parcelas futuras de outros meses carregados).
+    const fresh = await refreshLoadedTransactions(get().loadedMonths)
+    if (fresh) set({ transactions: fresh })
   },
 
-  unrealizeTransaction: async (id) => {
-    const updated = await api.transactions.update(id, { is_realized: false } as Record<string, unknown>)
+  realizeTransaction: (id) => get().setTransactionsRealized([id], true),
+
+  unrealizeTransaction: (id) => get().setTransactionsRealized([id], false),
+
+  setTransactionsRealized: async (ids, isRealized) => {
+    const idSet = new Set(ids)
+    // Snapshot cirúrgico: só as entradas afetadas, para não descartar
+    // mutações concorrentes bem-sucedidas em outras transações no catch.
+    const snapshot = new Map(get().transactions.filter((t) => idSet.has(t.id)).map((t) => [t.id, t]))
+    // Patch otimista: aplica o estado final + classification recomputada de
+    // imediato, sem esperar a rede.
     set((s) => ({
       transactions: s.transactions.map((t) =>
-        t.id === id ? { ...t, ...updated, classification: classifyTransaction({ ...t, ...updated }) } : t,
+        idSet.has(t.id)
+          ? { ...t, is_realized: isRealized, classification: classifyTransaction({ ...t, is_realized: isRealized }) }
+          : t,
       ),
     }))
+    try {
+      const res = await api.transactions.setRealized(ids, isRealized)
+      const byId = new Map(res.transactions.map((t) => [t.id, t]))
+      // Servidor é a fonte da verdade final (classification, etc).
+      set((s) => ({
+        transactions: s.transactions.map((t) => byId.get(t.id) ?? t),
+      }))
+    } catch (err) {
+      set((s) => ({
+        transactions: s.transactions.map((t) => snapshot.get(t.id) ?? t),
+      }))
+      throw err
+    }
+  },
+
+  duplicateTransaction: async (id) => {
+    const copy = await api.transactions.duplicate(id)
+    set((s) => ({ transactions: spliceCopiesAfterOriginals(s.transactions, new Map([[id, copy]])) }))
+    return copy.id
+  },
+
+  duplicateTransactions: async (ids) => {
+    // Dedup antes de enviar: o backend pode deduplicar por conta própria, o
+    // que quebraria o pareamento posicional ids[i] <-> copies[i].
+    const uniqueIds = [...new Set(ids)]
+    const copies = await api.transactions.duplicateMany(uniqueIds)
+    if (copies.length !== uniqueIds.length) {
+      throw new Error(
+        `Resposta inesperada ao duplicar transações: esperado ${uniqueIds.length} cópias, recebido ${copies.length}`,
+      )
+    }
+    const copyByOriginalId = new Map(uniqueIds.map((id, i) => [id, copies[i]]))
+    set((s) => ({ transactions: spliceCopiesAfterOriginals(s.transactions, copyByOriginalId) }))
+    return copies.map((c) => c.id)
+  },
+
+  deleteTransactions: async (ids) => {
+    const prev = get().transactions
+    const idSet = new Set(ids)
+
+    // Para cada transação removida, guarda o id do próximo sobrevivente à
+    // sua direita no array original — é onde ela volta a ser inserida em
+    // caso de rollback. Passe único, de trás para frente.
+    const nextSurvivorId = new Map<string, string | null>()
+    let survivor: string | null = null
+    for (let i = prev.length - 1; i >= 0; i--) {
+      const t = prev[i]
+      if (idSet.has(t.id)) {
+        nextSurvivorId.set(t.id, survivor)
+      } else {
+        survivor = t.id
+      }
+    }
+    const removed = prev.filter((t) => idSet.has(t.id))
+
+    set({ transactions: prev.filter((t) => !idSet.has(t.id)) })
+    try {
+      await api.transactions.deleteMany(ids)
+    } catch (err) {
+      set((s) => {
+        const next = [...s.transactions]
+        for (const tx of removed) {
+          const neighborId = nextSurvivorId.get(tx.id) ?? null
+          const insertAt = neighborId ? next.findIndex((t) => t.id === neighborId) : -1
+          if (insertAt === -1) next.push(tx)
+          else next.splice(insertAt, 0, tx)
+        }
+        return { transactions: next }
+      })
+      throw err
+    }
   },
 
   getCardBalance: (cardId) => {

@@ -28,7 +28,7 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
   }
 
   if (!res.ok) {
-    if (res.status === 422) {
+    if (res.status === 422 || res.status === 409) {
       const body = await res.json().catch(() => ({ detail: "" }))
       throw new Error(body.detail || "Dados inválidos")
     }
@@ -42,6 +42,18 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
   }
   if (res.status === 204) return undefined as T
   return res.json()
+}
+
+// Backend rejeita listas de ids maiores que 500 (422). Fatia em lotes e
+// executa sequencialmente para não estourar o limite por requisição.
+const BULK_CHUNK_SIZE = 500
+
+function chunk<T>(arr: T[], size: number): T[][] {
+  const chunks: T[][] = []
+  for (let i = 0; i < arr.length; i += size) {
+    chunks.push(arr.slice(i, i + size))
+  }
+  return chunks
 }
 
 function toNumber(value: unknown): number {
@@ -145,11 +157,11 @@ export const api = {
         method: "PUT",
         body: JSON.stringify(data),
       }).then(normalizeTransaction),
-    realize: (id: string) =>
-      request<Record<string, unknown>>(
-        `/api/transactions/${id}/realize`,
-        { method: "PATCH" },
-      ).then(normalizeTransaction),
+    updateGroup: (id: string, data: Record<string, unknown>, scope: "future" | "all") =>
+      request<{ updated: number; transactions: Record<string, unknown>[] }>(
+        `/api/transactions/${id}/group?scope=${scope}`,
+        { method: "PUT", body: JSON.stringify(data) },
+      ).then((r) => ({ updated: r.updated, transactions: r.transactions.map(normalizeTransaction) })),
     delete: (id: string) =>
       request<void>(`/api/transactions/${id}`, { method: "DELETE" }),
     deleteGroup: (id: string, scope: "all" | "future") =>
@@ -160,6 +172,51 @@ export const api = {
       const params = new URLSearchParams({ month })
       if (cardId) params.set("card_id", cardId)
       return request<TransactionSummary>(`/api/transactions/summary?${params}`)
+    },
+    setRealized: async (ids: string[], is_realized: boolean) => {
+      let updated = 0
+      const transactions: Transaction[] = []
+      for (const batch of chunk(ids, BULK_CHUNK_SIZE)) {
+        const r = await request<{ updated: number; transactions: Record<string, unknown>[] }>(
+          "/api/transactions/bulk/realized",
+          {
+            method: "PATCH",
+            body: JSON.stringify({ ids: batch, is_realized }),
+          },
+        )
+        updated += r.updated
+        transactions.push(...r.transactions.map(normalizeTransaction))
+      }
+      return { updated, transactions }
+    },
+    duplicate: (id: string) =>
+      request<Record<string, unknown>>(`/api/transactions/${id}/duplicate`, {
+        method: "POST",
+      }).then(normalizeTransaction),
+    duplicateMany: async (ids: string[]) => {
+      const transactions: Transaction[] = []
+      for (const batch of chunk(ids, BULK_CHUNK_SIZE)) {
+        const r = await request<{ created: number; transactions: Record<string, unknown>[] }>(
+          "/api/transactions/bulk/duplicate",
+          {
+            method: "POST",
+            body: JSON.stringify({ ids: batch }),
+          },
+        )
+        transactions.push(...r.transactions.map(normalizeTransaction))
+      }
+      return transactions
+    },
+    deleteMany: async (ids: string[]) => {
+      let deleted = 0
+      for (const batch of chunk(ids, BULK_CHUNK_SIZE)) {
+        const r = await request<{ deleted: number }>("/api/transactions/bulk/delete", {
+          method: "POST",
+          body: JSON.stringify({ ids: batch }),
+        })
+        deleted += r.deleted
+      }
+      return { deleted }
     },
   },
 

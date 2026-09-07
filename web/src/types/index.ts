@@ -88,6 +88,7 @@ export interface Category {
   icon: string | null
   color: string
   is_default: boolean
+  is_other: boolean
   user_id: string | null
   household_id: string | null
 }
