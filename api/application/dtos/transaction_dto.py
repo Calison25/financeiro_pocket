@@ -40,6 +40,14 @@ class TransactionUpdate(BaseModel):
     notes: str | None = Field(default=None, max_length=1000)
 
 
+class TransactionIdsRequest(BaseModel):
+    ids: list[UUID] = Field(min_length=1, max_length=500)
+
+
+class BulkRealizedRequest(TransactionIdsRequest):
+    is_realized: bool
+
+
 class TransactionResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -61,3 +69,22 @@ class TransactionResponse(BaseModel):
     notes: str | None
     created_at: dt.datetime
     classification: str | None = None
+
+
+class BulkRealizedResponse(BaseModel):
+    updated: int
+    transactions: list[TransactionResponse]
+
+
+class BulkDuplicateResponse(BaseModel):
+    created: int
+    transactions: list[TransactionResponse]
+
+
+class BulkDeleteResponse(BaseModel):
+    deleted: int
+
+
+class SeriesUpdateResponse(BaseModel):
+    updated: int
+    transactions: list[TransactionResponse]

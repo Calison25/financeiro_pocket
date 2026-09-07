@@ -21,7 +21,6 @@ from api.application.use_cases.transaction_use_cases import (
     DeleteTransactionGroupUseCase,
     DeleteTransactionUseCase,
     ListTransactionsUseCase,
-    RealizeTransactionUseCase,
     UpdateTransactionUseCase,
 )
 
@@ -41,7 +40,6 @@ __all__ = [
     "ListCardsUseCase",
     "ListCategoriesUseCase",
     "ListTransactionsUseCase",
-    "RealizeTransactionUseCase",
     "UpdateCardUseCase",
     "UpdateTransactionUseCase",
 ]

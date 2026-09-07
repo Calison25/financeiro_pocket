@@ -144,6 +144,70 @@ class PostgresTransactionRepository:
             return None
         return self._row_to_transaction(row)
 
+    async def list_by_ids(self, ids: list[UUID]) -> list[Transaction]:
+        if not ids:
+            return []
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT * FROM transactions
+                WHERE id = ANY($1::uuid[])
+                ORDER BY date DESC, created_at DESC
+                """,
+                ids,
+            )
+        return [self._row_to_transaction(row) for row in rows]
+
+    async def list_by_installment_group(
+        self, installment_group_id: UUID, from_date: date | None = None
+    ) -> list[Transaction]:
+        async with self._pool.acquire() as conn:
+            if from_date is None:
+                rows = await conn.fetch(
+                    """
+                    SELECT * FROM transactions
+                    WHERE installment_group_id = $1
+                    ORDER BY date ASC
+                    """,
+                    installment_group_id,
+                )
+            else:
+                rows = await conn.fetch(
+                    """
+                    SELECT * FROM transactions
+                    WHERE installment_group_id = $1 AND date >= $2
+                    ORDER BY date ASC
+                    """,
+                    installment_group_id,
+                    from_date,
+                )
+        return [self._row_to_transaction(row) for row in rows]
+
+    async def list_by_recurring_id(
+        self, recurring_transaction_id: UUID, from_date: date | None = None
+    ) -> list[Transaction]:
+        async with self._pool.acquire() as conn:
+            if from_date is None:
+                rows = await conn.fetch(
+                    """
+                    SELECT * FROM transactions
+                    WHERE recurring_transaction_id = $1
+                    ORDER BY date ASC
+                    """,
+                    recurring_transaction_id,
+                )
+            else:
+                rows = await conn.fetch(
+                    """
+                    SELECT * FROM transactions
+                    WHERE recurring_transaction_id = $1 AND date >= $2
+                    ORDER BY date ASC
+                    """,
+                    recurring_transaction_id,
+                    from_date,
+                )
+        return [self._row_to_transaction(row) for row in rows]
+
     async def create(self, transaction: Transaction) -> Transaction:
         async with self._pool.acquire() as conn:
             row = await conn.fetchrow(
@@ -254,23 +318,130 @@ class PostgresTransactionRepository:
             return None
         return self._row_to_transaction(row)
 
+    async def update_many(
+        self, transactions: list[Transaction], household_id: UUID
+    ) -> list[Transaction]:
+        """Atualiza os campos editáveis de várias transações em um único
+        UPDATE atômico via unnest. Não toca em card_id, recurring_transaction_id,
+        installment_group_id ou created_at — o vínculo com a série é imune
+        por construção. Escopado ao household do chamador (defesa em
+        profundidade além da checagem já feita no use case)."""
+        if not transactions:
+            return []
+
+        ids: list[UUID] = []
+        descriptions: list[str] = []
+        amounts: list[Decimal] = []
+        types: list[str] = []
+        category_ids: list[UUID | None] = []
+        dates: list[date] = []
+        transaction_dates: list[date] = []
+        is_scheduled_list: list[bool] = []
+        scheduled_dates: list[date | None] = []
+        is_realized_list: list[bool] = []
+        is_recurring_list: list[bool] = []
+        is_bill_list: list[bool] = []
+        notes_list: list[str | None] = []
+
+        for tx in transactions:
+            ids.append(tx.id)
+            descriptions.append(tx.description)
+            amounts.append(tx.amount)
+            types.append(tx.type.value)
+            category_ids.append(tx.category_id)
+            dates.append(tx.date)
+            transaction_dates.append(tx.transaction_date)
+            is_scheduled_list.append(tx.is_scheduled)
+            scheduled_dates.append(tx.scheduled_date)
+            is_realized_list.append(tx.is_realized)
+            is_recurring_list.append(tx.is_recurring)
+            is_bill_list.append(tx.is_bill)
+            notes_list.append(tx.notes)
+
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                UPDATE transactions AS t
+                SET description = v.description, amount = v.amount, type = v.type,
+                    category_id = v.category_id, date = v.date, transaction_date = v.transaction_date,
+                    is_scheduled = v.is_scheduled, scheduled_date = v.scheduled_date,
+                    is_realized = v.is_realized, is_recurring = v.is_recurring,
+                    is_bill = v.is_bill, notes = v.notes
+                FROM unnest($1::uuid[], $2::text[], $3::numeric[], $4::text[], $5::uuid[],
+                            $6::date[], $7::date[], $8::boolean[], $9::date[], $10::boolean[],
+                            $11::boolean[], $12::boolean[], $13::text[])
+                     AS v(id, description, amount, type, category_id, date, transaction_date,
+                          is_scheduled, scheduled_date, is_realized, is_recurring, is_bill, notes)
+                WHERE t.id = v.id
+                  AND t.card_id IN (SELECT id FROM cards WHERE household_id = $14)
+                RETURNING t.*
+                """,
+                ids,
+                descriptions,
+                amounts,
+                types,
+                category_ids,
+                dates,
+                transaction_dates,
+                is_scheduled_list,
+                scheduled_dates,
+                is_realized_list,
+                is_recurring_list,
+                is_bill_list,
+                notes_list,
+                household_id,
+            )
+        return [self._row_to_transaction(row) for row in rows]
+
+    async def set_realized(
+        self, ids: list[UUID], is_realized: bool, household_id: UUID
+    ) -> list[Transaction]:
+        """Altera somente is_realized; agendamento e recorrência ficam intactos."""
+        if not ids:
+            return []
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                UPDATE transactions
+                SET is_realized = $2
+                WHERE id = ANY($1::uuid[])
+                  AND card_id IN (SELECT id FROM cards WHERE household_id = $3)
+                RETURNING *
+                """,
+                ids,
+                is_realized,
+                household_id,
+            )
+        return [self._row_to_transaction(row) for row in rows]
+
     async def delete_by_recurring_id(
-        self, recurring_transaction_id: UUID, from_date: date | None = None
+        self,
+        recurring_transaction_id: UUID,
+        from_date: date | None = None,
+        *,
+        household_id: UUID,
     ) -> int:
         async with self._pool.acquire() as conn:
             if from_date is None:
                 status = await conn.execute(
-                    "DELETE FROM transactions WHERE recurring_transaction_id = $1",
+                    """
+                    DELETE FROM transactions
+                    WHERE recurring_transaction_id = $1
+                      AND card_id IN (SELECT id FROM cards WHERE household_id = $2)
+                    """,
                     recurring_transaction_id,
+                    household_id,
                 )
             else:
                 status = await conn.execute(
                     """
                     DELETE FROM transactions
                     WHERE recurring_transaction_id = $1 AND date >= $2
+                      AND card_id IN (SELECT id FROM cards WHERE household_id = $3)
                     """,
                     recurring_transaction_id,
                     from_date,
+                    household_id,
                 )
         return int(status.split()[-1])
 
@@ -305,19 +476,33 @@ class PostgresTransactionRepository:
         return int(status.split()[-1])
 
     async def delete_installment_group_by_id(
-        self, installment_group_id: UUID, from_date: date | None = None
+        self,
+        installment_group_id: UUID,
+        from_date: date | None = None,
+        *,
+        household_id: UUID,
     ) -> int:
         async with self._pool.acquire() as conn:
             if from_date is None:
                 status = await conn.execute(
-                    "DELETE FROM transactions WHERE installment_group_id = $1",
+                    """
+                    DELETE FROM transactions
+                    WHERE installment_group_id = $1
+                      AND card_id IN (SELECT id FROM cards WHERE household_id = $2)
+                    """,
                     installment_group_id,
+                    household_id,
                 )
             else:
                 status = await conn.execute(
-                    "DELETE FROM transactions WHERE installment_group_id = $1 AND date >= $2",
+                    """
+                    DELETE FROM transactions
+                    WHERE installment_group_id = $1 AND date >= $2
+                      AND card_id IN (SELECT id FROM cards WHERE household_id = $3)
+                    """,
                     installment_group_id,
                     from_date,
+                    household_id,
                 )
         return int(status.split()[-1])
 
@@ -327,6 +512,22 @@ class PostgresTransactionRepository:
                 "DELETE FROM transactions WHERE id = $1",
                 transaction_id,
             )
+
+    async def delete_many(self, ids: list[UUID], household_id: UUID) -> int:
+        """Apaga exatamente os ids informados, sem expandir para a série."""
+        if not ids:
+            return 0
+        async with self._pool.acquire() as conn:
+            status = await conn.execute(
+                """
+                DELETE FROM transactions
+                WHERE id = ANY($1::uuid[])
+                  AND card_id IN (SELECT id FROM cards WHERE household_id = $2)
+                """,
+                ids,
+                household_id,
+            )
+        return int(status.split()[-1])
 
     async def get_balance(self, card_id: UUID) -> dict:
         async with self._pool.acquire() as conn:

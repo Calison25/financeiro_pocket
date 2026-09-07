@@ -2,10 +2,16 @@ from uuid import UUID
 from datetime import date
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 
 from api.application.dtos.transaction_dto import (
+    BulkDeleteResponse,
+    BulkDuplicateResponse,
+    BulkRealizedRequest,
+    BulkRealizedResponse,
+    SeriesUpdateResponse,
     TransactionCreate,
+    TransactionIdsRequest,
     TransactionUpdate,
     TransactionResponse,
 )
@@ -14,8 +20,12 @@ from api.application.use_cases.transaction_use_cases import (
     ListTransactionsUseCase,
     CreateTransactionUseCase,
     UpdateTransactionUseCase,
-    RealizeTransactionUseCase,
+    UpdateTransactionGroupUseCase,
+    SetTransactionsRealizedUseCase,
+    DuplicateTransactionUseCase,
+    DuplicateTransactionsUseCase,
     DeleteTransactionUseCase,
+    DeleteTransactionsUseCase,
     DeleteTransactionGroupUseCase,
 )
 from api.application.use_cases.transaction_summary_use_case import (
@@ -27,8 +37,12 @@ from api.infrastructure.http.dependencies import (
     get_list_transactions,
     get_create_transaction,
     get_update_transaction,
-    get_realize_transaction,
+    get_update_transaction_group,
+    get_set_transactions_realized,
+    get_duplicate_transaction,
+    get_duplicate_transactions,
     get_delete_transaction,
+    get_delete_transactions,
     get_delete_transaction_group,
     get_transaction_summary,
 )
@@ -70,6 +84,37 @@ async def get_summary(
     )
 
 
+# As rotas /bulk/* vêm antes das paramétricas para não serem capturadas
+# por /{transaction_id}.
+@router.patch("/bulk/realized", response_model=BulkRealizedResponse)
+async def set_transactions_realized(
+    data: BulkRealizedRequest,
+    current_user: User = Depends(get_current_user),
+    use_case: SetTransactionsRealizedUseCase = Depends(get_set_transactions_realized),
+):
+    return await use_case.execute(
+        data.ids, data.is_realized, current_user.household_id
+    )
+
+
+@router.post("/bulk/duplicate", response_model=BulkDuplicateResponse, status_code=201)
+async def duplicate_transactions(
+    data: TransactionIdsRequest,
+    current_user: User = Depends(get_current_user),
+    use_case: DuplicateTransactionsUseCase = Depends(get_duplicate_transactions),
+):
+    return await use_case.execute(data.ids, current_user.household_id)
+
+
+@router.post("/bulk/delete", response_model=BulkDeleteResponse)
+async def delete_transactions(
+    data: TransactionIdsRequest,
+    current_user: User = Depends(get_current_user),
+    use_case: DeleteTransactionsUseCase = Depends(get_delete_transactions),
+):
+    return await use_case.execute(data.ids, current_user.household_id)
+
+
 @router.post("", response_model=list[TransactionResponse], status_code=201)
 async def create_transaction(
     data: TransactionCreate,
@@ -77,6 +122,17 @@ async def create_transaction(
     use_case: CreateTransactionUseCase = Depends(get_create_transaction),
 ):
     return await use_case.execute(data, current_user.household_id)
+
+
+@router.put("/{transaction_id}/group", response_model=SeriesUpdateResponse)
+async def update_transaction_group(
+    transaction_id: UUID,
+    data: TransactionUpdate,
+    scope: Literal["all", "future"] = Query(...),
+    current_user: User = Depends(get_current_user),
+    use_case: UpdateTransactionGroupUseCase = Depends(get_update_transaction_group),
+):
+    return await use_case.execute(transaction_id, data, current_user.household_id, scope)
 
 
 @router.put("/{transaction_id}", response_model=TransactionResponse)
@@ -108,10 +164,14 @@ async def delete_transaction(
     await use_case.execute(transaction_id, current_user.household_id)
 
 
-@router.patch("/{transaction_id}/realize", response_model=TransactionResponse)
-async def realize_transaction(
+@router.post(
+    "/{transaction_id}/duplicate", response_model=TransactionResponse, status_code=201
+)
+async def duplicate_transaction(
     transaction_id: UUID,
     current_user: User = Depends(get_current_user),
-    use_case: RealizeTransactionUseCase = Depends(get_realize_transaction),
+    use_case: DuplicateTransactionUseCase = Depends(get_duplicate_transaction),
 ):
     return await use_case.execute(transaction_id, current_user.household_id)
+
+

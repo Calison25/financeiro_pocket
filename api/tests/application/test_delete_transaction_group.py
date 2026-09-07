@@ -70,15 +70,15 @@ class FakeTransactionRepo:
         return self._transaction
 
     async def delete_installment_group_by_id(
-        self, group_id: UUID, from_date: date | None
-    ) -> int:
+        self, group_id: UUID, from_date: date | None, *, household_id: UUID
+    ) -> int:  # noqa: ARG002
         self.last_call = "delete_installment_group_by_id"
         self.last_args = (group_id, from_date)
         return self._deleted_count
 
     async def delete_by_recurring_id(
-        self, recurring_id: UUID, from_date: date | None
-    ) -> int:
+        self, recurring_id: UUID, from_date: date | None, *, household_id: UUID
+    ) -> int:  # noqa: ARG002
         self.last_call = "delete_by_recurring_id"
         self.last_args = (recurring_id, from_date)
         return self._deleted_count
@@ -123,6 +123,21 @@ def test_scope_future_passa_from_date():
     asyncio.run(use_case.execute(tx.id, _HOUSEHOLD_ID, scope="future"))
 
     assert repo.last_args[1] == tx_date
+
+
+def test_scope_future_usa_inicio_da_competencia_como_from_date():
+    """Regressão: o corte de 'future' é o dia 1 da competência, não o dia da transação.
+
+    Sem isso, editar/excluir "desta em diante" a partir do dia 17 deixaria de
+    fora ocorrências da própria competência com data anterior no mês.
+    """
+    tx = _make_transaction(installment_group_id=uuid4(), date=date(2025, 6, 17))
+    repo = FakeTransactionRepo(transaction=tx, deleted_count=2)
+    use_case = DeleteTransactionGroupUseCase(repo=repo, card_repo=FakeCardRepo())
+
+    asyncio.run(use_case.execute(tx.id, _HOUSEHOLD_ID, scope="future"))
+
+    assert repo.last_args[1] == date(2025, 6, 1)
 
 
 def test_levanta_quando_zero_deletado():

@@ -47,8 +47,12 @@ from api.application.use_cases.transaction_use_cases import (
     CreateTransactionUseCase,
     DeleteTransactionGroupUseCase,
     DeleteTransactionUseCase,
+    DeleteTransactionsUseCase,
+    DuplicateTransactionUseCase,
+    DuplicateTransactionsUseCase,
     ListTransactionsUseCase,
-    RealizeTransactionUseCase,
+    SetTransactionsRealizedUseCase,
+    UpdateTransactionGroupUseCase,
     UpdateTransactionUseCase,
 )
 from api.application.use_cases.transaction_summary_use_case import (
@@ -226,11 +230,33 @@ def get_update_transaction(
     return UpdateTransactionUseCase(repo, card_repo, category_repo)
 
 
-def get_realize_transaction(
+def get_update_transaction_group(
     repo: PostgresTransactionRepository = Depends(get_transaction_repository),
     card_repo: PostgresCardRepository = Depends(get_card_repository),
-) -> RealizeTransactionUseCase:
-    return RealizeTransactionUseCase(repo, card_repo)
+    category_repo: PostgresCategoryRepository = Depends(get_category_repository),
+) -> UpdateTransactionGroupUseCase:
+    return UpdateTransactionGroupUseCase(repo, card_repo, category_repo)
+
+
+def get_set_transactions_realized(
+    repo: PostgresTransactionRepository = Depends(get_transaction_repository),
+    card_repo: PostgresCardRepository = Depends(get_card_repository),
+) -> SetTransactionsRealizedUseCase:
+    return SetTransactionsRealizedUseCase(repo, card_repo)
+
+
+def get_duplicate_transaction(
+    repo: PostgresTransactionRepository = Depends(get_transaction_repository),
+    card_repo: PostgresCardRepository = Depends(get_card_repository),
+) -> DuplicateTransactionUseCase:
+    return DuplicateTransactionUseCase(repo, card_repo)
+
+
+def get_duplicate_transactions(
+    repo: PostgresTransactionRepository = Depends(get_transaction_repository),
+    card_repo: PostgresCardRepository = Depends(get_card_repository),
+) -> DuplicateTransactionsUseCase:
+    return DuplicateTransactionsUseCase(repo, card_repo)
 
 
 def get_delete_transaction(
@@ -238,6 +264,13 @@ def get_delete_transaction(
     card_repo: PostgresCardRepository = Depends(get_card_repository),
 ) -> DeleteTransactionUseCase:
     return DeleteTransactionUseCase(repo, card_repo)
+
+
+def get_delete_transactions(
+    repo: PostgresTransactionRepository = Depends(get_transaction_repository),
+    card_repo: PostgresCardRepository = Depends(get_card_repository),
+) -> DeleteTransactionsUseCase:
+    return DeleteTransactionsUseCase(repo, card_repo)
 
 
 def get_delete_transaction_group(
