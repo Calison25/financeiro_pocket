@@ -2,7 +2,6 @@ import { useState, useMemo, useEffect } from "react"
 import { Icon } from "@/components/ui/Icon"
 import { MoneyValue } from "@/components/ui/MoneyValue"
 import { useFinanceStore } from "@/stores/finance-store"
-import { api } from "@/services/api"
 
 interface BillItem {
   id: string
@@ -157,13 +156,7 @@ export function Bills() {
   async function batchToggle(ids: string[], paid: boolean, loadingKey: string) {
     setLoadingId(loadingKey)
     try {
-      const updated = paid
-        ? await Promise.all(ids.map((id) => api.transactions.update(id, { is_realized: false })))
-        : await Promise.all(ids.map((id) => api.transactions.realize(id)))
-      const byId = new Map(updated.map((tx) => [tx.id, tx]))
-      useFinanceStore.setState((s) => ({
-        transactions: s.transactions.map((t) => byId.get(t.id) ?? t),
-      }))
+      await useFinanceStore.getState().setTransactionsRealized(ids, !paid)
     } catch (err) {
       console.error("Erro ao alterar status:", err)
     } finally {

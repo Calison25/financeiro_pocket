@@ -1,12 +1,28 @@
-import { useState, useRef, useEffect, useCallback, useMemo } from "react"
+import { useState, useEffect, useCallback, useMemo } from "react"
 import { useSearchParams } from "react-router-dom"
 import { Icon } from "@/components/ui/Icon"
 import { MoneyValue } from "@/components/ui/MoneyValue"
-import { Dialog } from "@/components/ui/Dialog"
 import { useFinanceStore } from "@/stores/finance-store"
 import { toast } from "@/components/ui/Toast"
+import { useIsMobile } from "@/hooks/useIsMobile"
 import { TransactionWizard } from "@/components/transactions/TransactionWizard"
-import { categoryIconFor, defaultCompetenceMonth, realDateOf } from "@/lib/transaction-format"
+import { TransactionRow } from "@/components/transactions/TransactionRow"
+import { TransactionListToolbar } from "@/components/transactions/TransactionListToolbar"
+import { TransactionActionSheet } from "@/components/transactions/TransactionActionSheet"
+import { BulkActionBar } from "@/components/transactions/BulkActionBar"
+import { DeleteTransactionDialog, type DeletePrompt } from "@/components/transactions/DeleteTransactionDialog"
+import { useTransactionSelection } from "@/components/transactions/useTransactionSelection"
+import {
+  TransactionFilters,
+  TransactionFilterChips,
+  type ClassificationFilter,
+  type SrcKind,
+  type TypeFilter,
+} from "@/components/transactions/TransactionFilters"
+import { allRealized, partitionByRealized, realizedCount, seriesCount, summarize } from "@/lib/transaction-bulk"
+import { defaultCompetenceMonth, realDateOf } from "@/lib/transaction-format"
+import { seriesKindOf } from "@/lib/series-scope"
+import type { Transaction } from "@/types"
 
 function fmtMonth(d: Date) {
   return d.toLocaleDateString("pt-BR", { month: "long", year: "numeric" })
@@ -24,7 +40,9 @@ function formatDayHeader(dateStr: string): string {
   return d.toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit", month: "long" }).replace(".", "")
 }
 
-type SrcKind = "all" | "account" | "card"
+function plural(n: number, marked: boolean) {
+  return `${n} transações ${marked ? "marcadas como realizadas" : "desmarcadas"}`
+}
 
 export function Transactions() {
   const {
@@ -34,8 +52,10 @@ export function Transactions() {
     banks,
     deleteTransaction,
     deleteTransactionGroup,
-    realizeTransaction,
-    unrealizeTransaction,
+    setTransactionsRealized,
+    duplicateTransaction,
+    duplicateTransactions,
+    deleteTransactions,
     ensureMonths,
   } = useFinanceStore()
 
@@ -57,42 +77,27 @@ export function Transactions() {
   const setSelectedMonth = (m: string) => updateParams({ month: m })
   const setFilterCardId = (id: string) => updateParams({ card_id: id || null })
 
-  const filterType = (searchParams.get("type") as "ALL" | "EXPENSE" | "INCOME" | null) ?? "ALL"
-  const setFilterType = (t: "ALL" | "EXPENSE" | "INCOME") => updateParams({ type: t === "ALL" ? null : t })
+  const filterType = (searchParams.get("type") as TypeFilter | null) ?? "ALL"
+  const setFilterType = (t: TypeFilter) => updateParams({ type: t === "ALL" ? null : t })
 
-  type ClassificationFilter = "all" | "recurring" | "installment" | "scheduled" | "realized" | "pending"
   const filterClassification = (searchParams.get("classification") as ClassificationFilter | null) ?? "all"
   const setFilterClassification = (c: ClassificationFilter) => updateParams({ classification: c === "all" ? null : c })
 
   const [srcKind, setSrcKind] = useState<SrcKind>("all")
   const [filterCategoryIds, setFilterCategoryIds] = useState<Set<string>>(new Set())
-  const [searchOpen, setSearchOpen] = useState(false)
   const [searchText, setSearchText] = useState("")
-  const searchRef = useRef<HTMLInputElement>(null)
-  const [filtersOpen, setFiltersOpen] = useState(false)
-  const filtersRef = useRef<HTMLDivElement>(null)
 
   // Modal state
   const [wizardOpen, setWizardOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [modalKey, setModalKey] = useState(0) // remount on each open
-  const [deletePrompt, setDeletePrompt] = useState<{ id: string; kind: "recurring" | "installment" | "regular" } | null>(null)
+  const [deletePrompt, setDeletePrompt] = useState<DeletePrompt | null>(null)
+  const [sheetTx, setSheetTx] = useState<Transaction | null>(null)
+
+  const isMobile = useIsMobile()
+  const selection = useTransactionSelection()
 
   useEffect(() => { ensureMonths([selectedMonth]) }, [selectedMonth, ensureMonths])
-
-  useEffect(() => {
-    function onClick(e: MouseEvent) {
-      if (filtersOpen && filtersRef.current && !filtersRef.current.contains(e.target as Node)) {
-        setFiltersOpen(false)
-      }
-    }
-    document.addEventListener("mousedown", onClick)
-    return () => document.removeEventListener("mousedown", onClick)
-  }, [filtersOpen])
-
-  useEffect(() => {
-    if (searchOpen) searchRef.current?.focus()
-  }, [searchOpen])
 
   const [y, m] = selectedMonth.split("-").map(Number)
   const monthDate = new Date(y, m - 1, 1)
@@ -108,12 +113,10 @@ export function Transactions() {
   function cardOf(id: string) {
     return cards.find((c) => c.id === id) ?? null
   }
-  function bankOfCard(cardId: string) {
+  function sourceOf(cardId: string) {
     const card = cardOf(cardId)
-    return card ? (banks.find((b) => b.id === card.bank_id) ?? null) : null
-  }
-  function categoryIcon(catId: string | null) {
-    return categoryIconFor(categoryOf(catId))
+    const bank = card ? banks.find((b) => b.id === card.bank_id) : null
+    return `${bank?.name ?? ""} ${card?.name ?? ""}`.trim()
   }
 
   const baseFiltered = useMemo(() => {
@@ -152,21 +155,7 @@ export function Transactions() {
     [baseFiltered],
   )
 
-  const summary = useMemo(() => {
-    const src = baseFiltered
-    // Futuro = tudo que ainda não foi realizado (agendadas e desmarcadas).
-    const isPending = (t: typeof src[number]) => !t.is_realized
-    const signedSum = (arr: typeof src) =>
-      arr.reduce((s, t) => s + (t.type === "INCOME" ? Number(t.amount) : -Number(t.amount)), 0)
-    const expenseSum = (arr: typeof src) =>
-      arr.filter((t) => t.type === "EXPENSE").reduce((s, t) => s + Number(t.amount), 0)
-
-    return {
-      // Mesmo número do card "Despesas" do dashboard: todas as despesas do mês.
-      totalDespesa: expenseSum(src),
-      futuro: signedSum(src.filter(isPending)),
-    }
-  }, [baseFiltered])
+  const summary = useMemo(() => summarize(baseFiltered), [baseFiltered])
 
   const grouped = useMemo(() => {
     const acc: Record<string, typeof sorted> = {}
@@ -178,21 +167,15 @@ export function Transactions() {
     return acc
   }, [sorted])
 
+  const visibleIds = sorted.map((t) => t.id)
+  const selectedTxs = sorted.filter((t) => selection.selectedIds.has(t.id))
+
   const activeFilterCount =
     (filterType !== "ALL" ? 1 : 0) +
     (filterClassification !== "all" ? 1 : 0) +
     (srcKind !== "all" ? 1 : 0) +
     (filterCardId ? 1 : 0) +
     filterCategoryIds.size
-
-  const classificationLabel: Record<ClassificationFilter, string> = {
-    all: "",
-    recurring: "Recorrentes",
-    installment: "Parcelados",
-    scheduled: "Agendados",
-    realized: "Realizadas",
-    pending: "Não realizadas",
-  }
 
   function clearAllFilters() {
     setFilterType("ALL")
@@ -211,6 +194,17 @@ export function Transactions() {
     })
   }
 
+  const filterProps = {
+    searchText, setSearchText,
+    filterType, setFilterType,
+    filterClassification, setFilterClassification,
+    srcKind, setSrcKind,
+    filterCardId, setFilterCardId,
+    filterCategoryIds, toggleCategory: toggleCategoryFilter,
+    clearAll: clearAllFilters,
+    cards, banks, categories, activeFilterCount,
+  }
+
   function openCreate() {
     setModalKey((k) => k + 1)
     setWizardOpen(true)
@@ -218,6 +212,92 @@ export function Transactions() {
   function openEdit(id: string) {
     setModalKey((k) => k + 1)
     setEditingId(id)
+  }
+
+  // ---- Ações de realização (individuais e em massa) ----------------------
+  async function applyRealized(txs: Transaction[], next: boolean, message: string) {
+    if (txs.length === 0) return
+    const { trueIds, falseIds } = partitionByRealized(txs)
+    if (selection.selectMode) selection.cancel()
+    try {
+      await setTransactionsRealized(txs.map((t) => t.id), next)
+    } catch {
+      toast.error("Não foi possível atualizar as transações")
+      return
+    }
+    toast.action(message, {
+      actionLabel: "Desfazer",
+      onAction: async () => {
+        if (trueIds.length) await setTransactionsRealized(trueIds, true)
+        if (falseIds.length) await setTransactionsRealized(falseIds, false)
+      },
+    })
+  }
+
+  function toggleMonth() {
+    const next = !allRealized(baseFiltered)
+    return applyRealized(baseFiltered, next, plural(baseFiltered.length, next))
+  }
+
+  function toggleDay(date: string, txs: Transaction[]) {
+    const next = !allRealized(txs)
+    const label = `${formatDayHeader(date)}: ${txs.length} ${next ? "marcadas" : "desmarcadas"}`
+    return applyRealized(txs, next, label)
+  }
+
+  function toggleRow(tx: Transaction) {
+    const next = !tx.is_realized
+    const label = next ? `${tx.description} marcada como realizada` : `${tx.description} volta a pendente`
+    return applyRealized([tx], next, label)
+  }
+
+  async function duplicateOne(tx: Transaction) {
+    try {
+      const copyId = await duplicateTransaction(tx.id)
+      toast.action(`${tx.description} duplicada`, {
+        actionLabel: "Desfazer",
+        onAction: () => deleteTransactions([copyId]),
+      })
+    } catch {
+      toast.error("Não foi possível duplicar a transação")
+    }
+  }
+
+  function promptDelete(tx: Transaction) {
+    const kind = seriesKindOf(tx)
+    setDeletePrompt({ id: tx.id, kind: kind ?? "regular" })
+  }
+
+  // ---- Ações da barra de seleção ----------------------------------------
+  function bulkRealized(next: boolean) {
+    const txs = selectedTxs
+    selection.cancel()
+    return applyRealized(txs, next, plural(txs.length, next))
+  }
+
+  async function bulkDuplicate() {
+    const ids = selectedTxs.map((t) => t.id)
+    selection.cancel()
+    try {
+      const copyIds = await duplicateTransactions(ids)
+      toast.action(`${ids.length} transações duplicadas`, {
+        actionLabel: "Desfazer",
+        onAction: () => deleteTransactions(copyIds),
+      })
+    } catch {
+      toast.error("Não foi possível duplicar as transações")
+    }
+  }
+
+  async function bulkDelete() {
+    const ids = selectedTxs.map((t) => t.id)
+    selection.cancel()
+    try {
+      await deleteTransactions(ids)
+      toast.success(`${ids.length} transações excluídas`)
+    } catch {
+      toast.error("Não foi possível excluir as transações")
+    }
   }
 
   return (
@@ -242,185 +322,54 @@ export function Transactions() {
             <Icon name="chevron_right" className="text-[14px]" />
           </button>
         </div>
+        <TransactionFilters {...filterProps} />
+      </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <div className={`search ${searchOpen || searchText ? "expanded" : "collapsed"} ${searchText ? "has-query" : ""}`}
-               onClick={() => !searchOpen && setSearchOpen(true)}>
-            <Icon name="search" className="search-icon" />
-            <input
-              ref={searchRef}
-              value={searchText}
-              onChange={(e) => setSearchText(e.target.value)}
-              onBlur={() => { if (!searchText) setSearchOpen(false) }}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") { setSearchText(""); setSearchOpen(false); searchRef.current?.blur() }
-              }}
-              placeholder="Buscar transação..."
-            />
-            {searchText && (
-              <button className="search-clear" onClick={(e) => { e.stopPropagation(); setSearchText("") }}>
-                <Icon name="close" className="text-[12px]" />
-              </button>
-            )}
+      <TransactionFilterChips {...filterProps} />
+
+      <div className="kpi-grid kpi-grid-3" style={{ marginBottom: 16 }}>
+        <div
+          className={`kpi ${filterType === "EXPENSE" ? "kpi-active" : ""}`}
+          role="button"
+          style={{ cursor: "pointer" }}
+          onClick={() => setFilterType(filterType === "EXPENSE" ? "ALL" : "EXPENSE")}
+        >
+          <div className="kpi-label"><Icon name="payments" className="text-[12px]" />Total Despesa</div>
+          <div className="kpi-value negative">
+            <MoneyValue value={summary.totalDespesa} />
           </div>
-
-          <div ref={filtersRef} style={{ position: "relative" }}>
-            <button
-              className={`btn btn-secondary ${activeFilterCount > 0 ? "active" : ""}`}
-              onClick={() => setFiltersOpen((s) => !s)}
-            >
-              <Icon name="tune" className="text-[14px]" /> Filtros
-              {activeFilterCount > 0 && <span className="filter-badge">{activeFilterCount}</span>}
-            </button>
-            {filtersOpen && (
-              <div className="filter-popover" style={{ padding: 12 }}>
-                <div className="modal-section">
-                  <div className="modal-section-head">Tipo</div>
-                  <div className="seg-control">
-                    {([
-                      { v: "ALL", l: "Todas" },
-                      { v: "EXPENSE", l: "Despesas" },
-                      { v: "INCOME", l: "Receitas" },
-                    ] as const).map((o) => (
-                      <button key={o.v} className={filterType === o.v ? "active" : ""} onClick={() => setFilterType(o.v)}>
-                        {o.l}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="modal-section">
-                  <div className="modal-section-head">Origem</div>
-                  <div className="seg-control" style={{ marginBottom: 8 }}>
-                    {([
-                      { v: "all", l: "Todas" },
-                      { v: "account", l: "Conta" },
-                      { v: "card", l: "Cartão" },
-                    ] as const).map((o) => (
-                      <button key={o.v} className={srcKind === o.v ? "active" : ""}
-                              onClick={() => { setSrcKind(o.v); setFilterCardId("") }}>
-                        {o.l}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="popover-list" style={{ maxHeight: 160, overflowY: "auto" }}>
-                    <button className={`popover-item ${!filterCardId ? "active" : ""}`} onClick={() => setFilterCardId("")}>
-                      <span className="popover-item-label">Todas as origens</span>
-                    </button>
-                    {cards
-                      .filter((c) => srcKind === "all" || (srcKind === "card" ? c.type === "CREDIT_CARD" : c.type === "CHECKING_ACCOUNT"))
-                      .map((c) => {
-                        const bank = banks.find((b) => b.id === c.bank_id)
-                        return (
-                          <button
-                            key={c.id}
-                            className={`popover-item ${filterCardId === c.id ? "active" : ""}`}
-                            onClick={() => setFilterCardId(c.id)}
-                          >
-                            <div className="bi sm" style={{ background: bank?.color ?? "var(--c-porto)" }}>
-                              {bank?.name?.slice(0, 2).toUpperCase() ?? "?"}
-                            </div>
-                            <span className="popover-item-label">{c.name}</span>
-                          </button>
-                        )
-                      })}
-                  </div>
-                </div>
-
-                <div className="modal-section">
-                  <div className="modal-section-head">Categorias</div>
-                  <div className="popover-list" style={{ maxHeight: 160, overflowY: "auto" }}>
-                    {categories.map((c) => (
-                      <button
-                        key={c.id}
-                        className={`popover-item ${filterCategoryIds.has(c.id) ? "active" : ""}`}
-                        onClick={() => toggleCategoryFilter(c.id)}
-                      >
-                        <Icon name={categoryIconFor(c)} className="text-[14px]" />
-                        <span className="popover-item-label">{c.name}</span>
-                        {filterCategoryIds.has(c.id) && <Icon name="check" className="text-[14px]" />}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div style={{ display: "flex", justifyContent: "space-between", marginTop: 8 }}>
-                  <button className="btn btn-ghost btn-sm" onClick={clearAllFilters}>Limpar</button>
-                  <button className="btn btn-primary btn-sm" onClick={() => setFiltersOpen(false)}>Aplicar</button>
-                </div>
-              </div>
-            )}
+          <div className="kpi-meta">Todas as despesas do mês</div>
+        </div>
+        <div
+          className={`kpi ${filterClassification === "pending" ? "kpi-active" : ""}`}
+          role="button"
+          style={{ cursor: "pointer" }}
+          onClick={() => setFilterClassification(filterClassification === "pending" ? "all" : "pending")}
+        >
+          <div className="kpi-label"><Icon name="schedule" className="text-[12px]" />Futuro</div>
+          <div className={`kpi-value ${summary.futuro >= 0 ? "positive" : "negative"}`}>
+            <MoneyValue value={summary.futuro} />
           </div>
+          <div className="kpi-meta">Agendadas e não realizadas do mês</div>
+        </div>
+        <div className="kpi kpi-span-2">
+          <div className="kpi-label"><Icon name="receipt_long" className="text-[12px]" />Total Fatura</div>
+          <div className="kpi-value warning">
+            <MoneyValue value={summary.totalFatura} />
+          </div>
+          <div className="kpi-meta">Total despesa − futuro</div>
         </div>
       </div>
 
-      {/* Active filter tokens */}
-      {activeFilterCount > 0 && (
-        <div className="chip-row" style={{ marginBottom: 14 }}>
-          {filterType !== "ALL" && (
-            <span className="filter-token">
-              {filterType === "EXPENSE" ? "Despesas" : "Receitas"}
-              <button onClick={() => setFilterType("ALL")}><Icon name="close" className="text-[12px]" /></button>
-            </span>
-          )}
-          {filterClassification !== "all" && (
-            <span className="filter-token">
-              {classificationLabel[filterClassification]}
-              <button onClick={() => setFilterClassification("all")}><Icon name="close" className="text-[12px]" /></button>
-            </span>
-          )}
-          {srcKind !== "all" && (
-            <span className="filter-token">
-              {srcKind === "card" ? "Só cartões" : "Só contas"}
-              <button onClick={() => setSrcKind("all")}><Icon name="close" className="text-[12px]" /></button>
-            </span>
-          )}
-          {filterCardId && (
-            <span className="filter-token">
-              {cardOf(filterCardId)?.name}
-              <button onClick={() => setFilterCardId("")}><Icon name="close" className="text-[12px]" /></button>
-            </span>
-          )}
-          {[...filterCategoryIds].map((id) => {
-            const cat = categoryOf(id)
-            return (
-              <span key={id} className="filter-token">
-                {cat?.name ?? "Categoria"}
-                <button onClick={() => toggleCategoryFilter(id)}><Icon name="close" className="text-[12px]" /></button>
-              </span>
-            )
-          })}
-          <button className="btn btn-ghost btn-sm" onClick={clearAllFilters}>Limpar tudo</button>
-        </div>
-      )}
-
       {sorted.length > 0 && (
-        <div className="kpi-grid" style={{ marginBottom: 16, gridTemplateColumns: "repeat(2, 1fr)" }}>
-          <div
-            className={`kpi ${filterType === "EXPENSE" ? "kpi-active" : ""}`}
-            role="button"
-            style={{ cursor: "pointer" }}
-            onClick={() => setFilterType(filterType === "EXPENSE" ? "ALL" : "EXPENSE")}
-          >
-            <div className="kpi-label"><Icon name="payments" className="text-[12px]" />Total Despesa</div>
-            <div className="kpi-value negative">
-              <MoneyValue value={summary.totalDespesa} />
-            </div>
-            <div className="kpi-meta">Todas as despesas do mês</div>
-          </div>
-          <div
-            className={`kpi ${filterClassification === "pending" ? "kpi-active" : ""}`}
-            role="button"
-            style={{ cursor: "pointer" }}
-            onClick={() => setFilterClassification(filterClassification === "pending" ? "all" : "pending")}
-          >
-            <div className="kpi-label"><Icon name="schedule" className="text-[12px]" />Futuro</div>
-            <div className={`kpi-value ${summary.futuro >= 0 ? "positive" : "negative"}`}>
-              <MoneyValue value={summary.futuro} />
-            </div>
-            <div className="kpi-meta">Agendadas e não realizadas do mês</div>
-          </div>
-        </div>
+        <TransactionListToolbar
+          allChecked={allRealized(baseFiltered)}
+          realized={realizedCount(baseFiltered)}
+          total={baseFiltered.length}
+          selectMode={selection.selectMode}
+          onToggleAll={toggleMonth}
+          onToggleSelectMode={() => (selection.selectMode ? selection.cancel() : selection.enter())}
+        />
       )}
 
       {sorted.length === 0 ? (
@@ -429,18 +378,40 @@ export function Transactions() {
           <p>Ajuste os filtros ou adicione uma transação.</p>
         </div>
       ) : (
-        <div className="panel" style={{ padding: "0 8px" }}>
+        <div
+          className={`panel ${selection.selectMode ? "has-bulk-bar" : ""}`}
+          style={{ paddingTop: 0, paddingLeft: 8, paddingRight: 8, paddingBottom: selection.selectMode ? undefined : 0 }}
+        >
           {Object.entries(grouped).map(([date, txs]) => {
             const dayIncome = txs.filter((t) => t.type === "INCOME").reduce((s, t) => s + Number(t.amount), 0)
             const dayExpense = txs.filter((t) => t.type === "EXPENSE").reduce((s, t) => s + Number(t.amount), 0)
             const net = dayIncome - dayExpense
+            const dayIds = txs.map((t) => t.id)
+            const daySelected = selection.isAllSelected(dayIds)
             return (
               <div key={date} className="day-group">
                 <div className="day-header">
                   <div className="day-date">
+                    {selection.selectMode && (
+                      <button
+                        type="button"
+                        className={`tx-sel-box ${daySelected ? "is-on" : ""}`}
+                        onClick={() => selection.toggleDay(dayIds)}
+                        aria-pressed={daySelected}
+                        aria-label={daySelected ? "Desmarcar seleção do dia" : "Selecionar o dia"}
+                        style={{ cursor: "pointer", padding: 0 }}
+                      >
+                        {daySelected && <Icon name="check" style={{ fontSize: 13, lineHeight: 1 }} />}
+                      </button>
+                    )}
                     {formatDayHeader(date)}
                   </div>
                   <div className="day-meta">
+                    {!selection.selectMode && (
+                      <button type="button" className="day-settle-link" onClick={() => toggleDay(date, txs)}>
+                        {allRealized(txs) ? "desmarcar o dia" : "marcar o dia"}
+                      </button>
+                    )}
                     <span>{txs.length} lanç.</span>
                     <span className="num" style={{ color: net >= 0 ? "var(--positive)" : "var(--negative)" }}>
                       {net >= 0 ? "+" : "-"}<MoneyValue value={Math.abs(net)} />
@@ -448,69 +419,56 @@ export function Transactions() {
                   </div>
                 </div>
                 <div>
-                  {txs.map((tx) => {
-                      const cat = categoryOf(tx.category_id)
-                      const bank = bankOfCard(tx.card_id)
-                      const card = cardOf(tx.card_id)
-                      return (
-                        <div
-                          key={tx.id}
-                          className="tx-row"
-                          onClick={() => openEdit(tx.id)}
-                          style={{ gridTemplateColumns: "28px 1fr auto auto" }}
-                        >
-                          <div className="tx-icon" style={cat ? { background: cat.color, color: "#fff" } : undefined}>
-                            <Icon name={categoryIcon(tx.category_id)} className="text-[13px]" />
-                          </div>
-                          <div className="tx-main">
-                            <div className="tx-title">
-                              {tx.description}
-                              {tx.is_recurring && <Icon name="repeat" className="text-[10px]" style={{ marginLeft: 4, color: "var(--accent)" }} />}
-                              {tx.is_scheduled && !tx.is_realized && <Icon name="schedule" className="text-[10px]" style={{ marginLeft: 4, color: "var(--warning)" }} />}
-                            </div>
-                            <div className="tx-sub">
-                              <span>{cat?.name ?? "Outros"}</span>
-                              <span className="dot" />
-                              <span>{bank?.name ?? ""} {card?.name ?? ""}</span>
-                            </div>
-                          </div>
-                          <div className={`tx-amount ${tx.type === "INCOME" ? "positive" : "negative"} ${tx.is_scheduled && !tx.is_realized ? "scheduled" : ""}`}>
-                            {tx.type === "INCOME" ? "+" : "-"}<MoneyValue value={tx.amount} />
-                          </div>
-                          <div style={{ display: "flex", gap: 2 }}>
-                            <button
-                              className="icon-btn"
-                              style={{ width: 28, height: 28, color: tx.is_realized ? "var(--positive)" : "var(--text-3)" }}
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                if (tx.is_realized) unrealizeTransaction(tx.id)
-                                else realizeTransaction(tx.id)
-                              }}
-                              title={tx.is_realized ? "Desmarcar como realizado" : "Marcar como realizado"}
-                            >
-                              <Icon name={tx.is_realized ? "check_circle" : "radio_button_unchecked"} className="text-[14px]" />
-                            </button>
-                            <button
-                              className="icon-btn"
-                              style={{ width: 28, height: 28, color: "var(--negative)" }}
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                if (tx.is_recurring || tx.classification === "recurring") setDeletePrompt({ id: tx.id, kind: "recurring" })
-                                else if (tx.classification === "installment") setDeletePrompt({ id: tx.id, kind: "installment" })
-                                else setDeletePrompt({ id: tx.id, kind: "regular" })
-                              }}
-                            >
-                              <Icon name="delete" className="text-[13px]" />
-                            </button>
-                          </div>
-                        </div>
-                      )
-                    })}
-                  </div>
+                  {txs.map((tx) => (
+                    <TransactionRow
+                      key={tx.id}
+                      tx={tx}
+                      category={categoryOf(tx.category_id)}
+                      source={sourceOf(tx.card_id)}
+                      selectMode={selection.selectMode}
+                      selected={selection.selectedIds.has(tx.id)}
+                      isMobile={isMobile}
+                      onEdit={(t) => openEdit(t.id)}
+                      onToggleSelect={selection.toggle}
+                      onToggleRealized={toggleRow}
+                      onDuplicate={duplicateOne}
+                      onDelete={promptDelete}
+                      onOpenActions={setSheetTx}
+                    />
+                  ))}
+                </div>
               </div>
             )
           })}
         </div>
+      )}
+
+      {selection.selectMode && (
+        <BulkActionBar
+          count={selectedTxs.length}
+          seriesCount={seriesCount(selectedTxs)}
+          allSelected={selection.isAllSelected(visibleIds)}
+          isMobile={isMobile}
+          onSelectAll={() => selection.selectAll(visibleIds)}
+          onClear={selection.clear}
+          onMarkRealized={() => bulkRealized(true)}
+          onUnmarkRealized={() => bulkRealized(false)}
+          onDuplicate={bulkDuplicate}
+          onDelete={bulkDelete}
+        />
+      )}
+
+      {sheetTx && (
+        <TransactionActionSheet
+          tx={sheetTx}
+          category={categoryOf(sheetTx.category_id)}
+          onClose={() => setSheetTx(null)}
+          onToggleRealized={toggleRow}
+          onDuplicate={duplicateOne}
+          onEdit={(t) => openEdit(t.id)}
+          onSelectMany={(t) => selection.enter(t.id)}
+          onDelete={promptDelete}
+        />
       )}
 
       {wizardOpen && (
@@ -532,61 +490,12 @@ export function Transactions() {
         />
       )}
 
-      <Dialog
-        open={deletePrompt !== null}
+      <DeleteTransactionDialog
+        prompt={deletePrompt}
         onClose={() => setDeletePrompt(null)}
-        title={
-          deletePrompt?.kind === "recurring"
-            ? "Excluir recorrente"
-            : deletePrompt?.kind === "installment"
-              ? "Excluir parcelamento"
-              : "Excluir transação"
-        }
-      >
-        {deletePrompt?.kind === "regular" ? (
-          <>
-            <p style={{ marginBottom: 16 }}>Tem certeza que deseja excluir esta transação?</p>
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <button className="btn btn-danger" onClick={async () => {
-                if (!deletePrompt) return
-                const p = deletePrompt
-                setDeletePrompt(null)
-                await toast.run("Excluindo...", () => deleteTransaction(p.id), "Transação excluída")
-              }}>Excluir</button>
-              <button className="btn btn-ghost" onClick={() => setDeletePrompt(null)}>Cancelar</button>
-            </div>
-          </>
-        ) : (
-          <>
-            <p style={{ marginBottom: 16 }}>
-              {deletePrompt?.kind === "recurring"
-                ? "Deseja excluir apenas esta, desta em diante, ou todas as recorrências?"
-                : "Deseja excluir apenas esta, desta em diante, ou todas as parcelas?"}
-            </p>
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <button className="btn btn-secondary" onClick={async () => {
-                if (!deletePrompt) return
-                const p = deletePrompt
-                setDeletePrompt(null)
-                await toast.run("Excluindo...", () => deleteTransaction(p.id), "Transação excluída")
-              }}>Apenas esta</button>
-              <button className="btn btn-secondary" onClick={async () => {
-                if (!deletePrompt) return
-                const p = deletePrompt
-                setDeletePrompt(null)
-                await toast.run("Excluindo...", () => deleteTransactionGroup(p.id, "future"), "Excluídas a partir desta")
-              }}>Desta em diante</button>
-              <button className="btn btn-danger" onClick={async () => {
-                if (!deletePrompt) return
-                const p = deletePrompt
-                setDeletePrompt(null)
-                await toast.run("Excluindo todas...", () => deleteTransactionGroup(p.id, "all"), "Todas excluídas")
-              }}>Todas</button>
-              <button className="btn btn-ghost" onClick={() => setDeletePrompt(null)}>Cancelar</button>
-            </div>
-          </>
-        )}
-      </Dialog>
+        onDeleteOne={deleteTransaction}
+        onDeleteGroup={deleteTransactionGroup}
+      />
     </div>
   )
 }

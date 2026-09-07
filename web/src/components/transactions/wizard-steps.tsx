@@ -142,7 +142,7 @@ export function CategoriaStep({ form, patch, categories }: CategoriaStepProps) {
           <Icon name="add" className="text-[12px]" /> Outra
         </button>
         {list.map((c) => (
-          <button key={c.id} type="button" className={`cat-pill ${form.categoryId === c.id ? "active" : ""}`} onClick={() => patch({ categoryId: c.id })}>
+          <button key={c.id} type="button" className={`cat-pill ${form.categoryId === c.id ? "active" : ""} ${c.is_other ? "is-other" : ""}`} onClick={() => patch({ categoryId: c.id })}>
             <Icon name={categoryIconFor(c)} className="text-[12px]" />
             {c.name}
           </button>
@@ -230,14 +230,16 @@ export function QuandoStep({ form, patch, editMode }: QuandoStepProps) {
               <Icon name="schedule" className="text-[12px]" /> Agendado
             </button>
           )}
-          <button
-            type="button"
-            className={`opt-pill ${form.isRecurring ? "active" : ""}`}
-            disabled={form.isInstallment}
-            onClick={() => patch({ isRecurring: !form.isRecurring })}
-          >
-            <Icon name="repeat" className="text-[12px]" /> Recorrente
-          </button>
+          {!editMode && (
+            <button
+              type="button"
+              className={`opt-pill ${form.isRecurring ? "active" : ""}`}
+              disabled={form.isInstallment}
+              onClick={() => patch({ isRecurring: !form.isRecurring })}
+            >
+              <Icon name="repeat" className="text-[12px]" /> Recorrente
+            </button>
+          )}
         </div>
       </div>
 
@@ -268,11 +270,9 @@ export function QuandoStep({ form, patch, editMode }: QuandoStepProps) {
   )
 }
 
-interface OpcionaisStepProps extends StepProps {
-  showCascade?: boolean
-}
+type OpcionaisStepProps = StepProps
 
-export function OpcionaisStep({ form, patch, showCascade }: OpcionaisStepProps) {
+export function OpcionaisStep({ form, patch }: OpcionaisStepProps) {
   return (
     <>
       <span className="help">Tudo aqui é opcional — se não quiser preencher, siga para a revisão.</span>
@@ -289,16 +289,6 @@ export function OpcionaisStep({ form, patch, showCascade }: OpcionaisStepProps) 
           <div className="cb-help">Mostra na tela de Vencimentos para controle de pagamento</div>
         </div>
       </div>
-
-      {showCascade && (
-        <div className={`check-row ${form.editCascade ? "checked" : ""}`} onClick={() => patch({ editCascade: !form.editCascade })}>
-          <div className={`cb ${form.editCascade ? "checked" : ""}`}>{form.editCascade && <Icon name="check" className="text-[12px]" />}</div>
-          <div>
-            <div className="cb-label">Aplicar a todas as parcelas</div>
-            <div className="cb-help">Altera valor, descrição e categoria em todas</div>
-          </div>
-        </div>
-      )}
     </>
   )
 }

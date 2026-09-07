@@ -25,7 +25,6 @@ export interface WizardForm {
   isRecurring: boolean
   notes: string
   isBill: boolean
-  editCascade: boolean
 }
 
 export const WIZARD_STEPS = [
@@ -61,7 +60,6 @@ export function emptyWizardForm(defaultMonth: string): WizardForm {
     isRecurring: false,
     notes: "",
     isBill: false,
-    editCascade: false,
   }
 }
 
@@ -85,7 +83,6 @@ export function wizardFormFromTransaction(tx: Transaction, cards: Card[]): Wizar
     isRecurring: tx.is_recurring,
     notes: tx.notes ?? "",
     isBill: tx.is_bill,
-    editCascade: false,
   }
 }
 
@@ -158,7 +155,6 @@ export interface UpdateTransactionPayload {
   custom_category_name?: string
   date?: string
   notes: string | null
-  is_recurring: boolean
   is_bill: boolean
   transaction_date: string | null
 }
@@ -175,7 +171,9 @@ export function buildUpdateTransactionPayload(form: WizardForm, existing: Transa
     // Só envia a competência quando o mês mudou, para não alterar o dia original.
     date: form.competence !== existing.date.slice(0, 7) ? competenceDateFor(form.competence) : undefined,
     notes: form.notes.trim() || null,
-    is_recurring: form.isRecurring,
+    // is_recurring não é enviado: update nunca cria série, e gravar
+    // is_recurring=true sem vínculo (recurring_transaction_id) dessincronizaria
+    // o estado da transação em relação a seriesKindOf/série real.
     is_bill: form.isBill,
     transaction_date: form.transactionDate || null,
   }

@@ -4,6 +4,7 @@ import { Dialog } from "@/components/ui/Dialog"
 import { toast } from "@/components/ui/Toast"
 import { useFinanceStore } from "@/stores/finance-store"
 import { baseDescription } from "@/lib/transaction-format"
+import { hasSeriesFieldChanges, seriesKindOf } from "@/lib/series-scope"
 import {
   WIZARD_STEPS,
   buildAddTransactionPayload,
@@ -12,9 +13,11 @@ import {
   isStepValid,
   missingRequired,
   wizardFormFromTransaction,
+  type UpdateTransactionPayload,
   type WizardForm,
 } from "./wizard-model"
 import { CategoriaStep, OpcionaisStep, PagamentoStep, QuandoStep, RevisaoStep, ValorStep } from "./wizard-steps"
+import { SeriesScopeDialog, type ScopeOption } from "./SeriesScopeDialog"
 
 interface TransactionWizardProps {
   defaultMonth: string
@@ -24,7 +27,7 @@ interface TransactionWizardProps {
 }
 
 export function TransactionWizard({ defaultMonth, onClose, onSaved, editingId }: TransactionWizardProps) {
-  const { cards, banks, categories, transactions, addTransaction, updateTransaction } = useFinanceStore()
+  const { cards, banks, categories, transactions, addTransaction, updateTransaction, updateTransactionGroup } = useFinanceStore()
 
   const existing = editingId ? transactions.find((t) => t.id === editingId) ?? null : null
   const editMode = existing !== null
@@ -34,6 +37,7 @@ export function TransactionWizard({ defaultMonth, onClose, onSaved, editingId }:
     existing ? wizardFormFromTransaction(existing, cards) : emptyWizardForm(defaultMonth),
   )
   const [submitting, setSubmitting] = useState(false)
+  const [pendingPayload, setPendingPayload] = useState<UpdateTransactionPayload | null>(null)
   const stepRef = useRef<HTMLFormElement>(null)
   const railRef = useRef<HTMLDivElement>(null)
 
@@ -78,11 +82,14 @@ export function TransactionWizard({ defaultMonth, onClose, onSaved, editingId }:
     setSubmitting(true)
     try {
       if (existing) {
-        await toast.run(
-          "Salvando...",
-          () => updateTransaction(existing.id, buildUpdateTransactionPayload(form, existing), form.editCascade),
-          "Transação atualizada",
-        )
+        const payload = buildUpdateTransactionPayload(form, existing)
+        const kind = seriesKindOf(existing)
+        if (kind && hasSeriesFieldChanges(payload, existing)) {
+          setPendingPayload(payload)
+          setSubmitting(false)
+          return
+        }
+        await toast.run("Salvando...", () => updateTransaction(existing.id, payload), "Transação atualizada")
       } else {
         await toast.run("Criando transação...", () => addTransaction(buildAddTransactionPayload(form)), "Transação criada")
       }
@@ -94,64 +101,128 @@ export function TransactionWizard({ defaultMonth, onClose, onSaved, editingId }:
     }
   }
 
-  return (
-    <Dialog
-      open
-      onClose={onClose}
-      className="modal-wizard"
-      bodyClassName="modal-body-flush"
-      footerClassName="wiz-foot"
-      title={
-        <div className="wiz-title">
-          <span>{editMode ? "Editar transação" : "Nova transação"}</span>
-          <span className="wiz-title-sub">Etapa {step + 1} de {WIZARD_STEPS.length} · {WIZARD_STEPS[step].label}</span>
-        </div>
-      }
-      footer={
-        <>
-          {step > 0 && (
-            <button type="button" className="btn btn-secondary" onClick={() => setStep((s) => Math.max(0, s - 1))}>
-              Voltar
-            </button>
-          )}
-          <span className="wiz-foot-hint">{footerHint}</span>
-          <button type="submit" form="tx-wizard" className="btn btn-primary" disabled={!valid || submitting}>
-            {submitting && <span className="spinner" />}
-            {isLast ? (editMode ? "Salvar" : "Criar transação") : "Continuar"}
-          </button>
-        </>
-      }
-    >
-      <div className="wiz-rail" ref={railRef}>
-        <div className="wiz-rail-list">
-          {WIZARD_STEPS.map((s, i) => {
-            const isCurrent = i === step
-            const isDone = !isCurrent && i < WIZARD_STEPS.length - 1 && isStepValid(form, i)
-            return (
-              <button
-                key={s.id}
-                type="button"
-                className={`wiz-rail-item ${isCurrent ? "is-current" : ""} ${isDone ? "is-done" : ""}`}
-                onClick={() => setStep(i)}
-              >
-                <span className="wiz-dot">{isDone ? <Icon name="check" className="text-[13px]" /> : i + 1}</span>
-                <span className="wiz-rail-label">{s.label}</span>
-              </button>
+  const seriesKind = existing ? seriesKindOf(existing) : null
+  const seriesScopeOptions: ScopeOption[] = existing && pendingPayload
+    ? [
+        {
+          key: "one",
+          label: "Apenas esta",
+          className: "btn-secondary",
+          run: async () => {
+            await toast.run("Salvando...", () => updateTransaction(existing.id, pendingPayload), "Transação atualizada")
+            onSaved()
+          },
+        },
+        {
+          key: "future",
+          label: "Desta em diante",
+          className: "btn-secondary",
+          run: async () => {
+            await toast.run(
+              "Salvando...",
+              () => updateTransactionGroup(existing.id, pendingPayload as unknown as Record<string, unknown>, "future"),
+              "Transação atualizada",
             )
-          })}
-        </div>
-      </div>
+            onSaved()
+          },
+        },
+        {
+          key: "all",
+          label: "Todas",
+          className: "btn-primary",
+          run: async () => {
+            await toast.run(
+              "Salvando...",
+              () => updateTransactionGroup(existing.id, pendingPayload as unknown as Record<string, unknown>, "all"),
+              "Transação atualizada",
+            )
+            onSaved()
+          },
+        },
+      ]
+    : []
 
-      <form id="tx-wizard" ref={stepRef} className="wiz-step" onSubmit={handleSubmit}>
-        {step === 0 && <ValorStep form={form} patch={patch} />}
-        {step === 1 && <PagamentoStep form={form} patch={patch} cards={cards} banks={banks} editMode={editMode} />}
-        {step === 2 && <CategoriaStep form={form} patch={patch} categories={categories} />}
-        {step === 3 && <QuandoStep form={form} patch={patch} editMode={editMode} />}
-        {step === 4 && <OpcionaisStep form={form} patch={patch} showCascade={editMode && existing?.classification === "installment"} />}
-        {step === 5 && (
-          <RevisaoStep form={form} patch={patch} cards={cards} banks={banks} categories={categories} onGoTo={setStep} />
-        )}
-      </form>
-    </Dialog>
+  const seriesScopeNote =
+    seriesKind === "installment"
+      ? "O mês de competência e o agendamento mudam apenas nesta ocorrência. O valor informado é o de cada parcela."
+      : "O mês de competência e o agendamento mudam apenas nesta ocorrência."
+
+  return (
+    <>
+      <Dialog
+        open
+        onClose={onClose}
+        className="modal-wizard"
+        bodyClassName="modal-body-flush"
+        footerClassName="wiz-foot"
+        dismissible={false}
+        title={
+          <div className="wiz-title">
+            <span>{editMode ? "Editar transação" : "Nova transação"}</span>
+            <span className="wiz-title-sub">Etapa {step + 1} de {WIZARD_STEPS.length} · {WIZARD_STEPS[step].label}</span>
+          </div>
+        }
+        footer={
+          <>
+            {step > 0 && (
+              <button type="button" className="btn btn-secondary" onClick={() => setStep((s) => Math.max(0, s - 1))}>
+                Voltar
+              </button>
+            )}
+            <span className="wiz-foot-hint">{footerHint}</span>
+            <button type="submit" form="tx-wizard" className="btn btn-primary" disabled={!valid || submitting}>
+              {submitting && <span className="spinner" />}
+              {isLast ? (editMode ? "Salvar" : "Criar transação") : "Continuar"}
+            </button>
+          </>
+        }
+      >
+        <div className="wiz-rail" ref={railRef}>
+          <div className="wiz-rail-list">
+            {WIZARD_STEPS.map((s, i) => {
+              const isCurrent = i === step
+              const isDone = !isCurrent && i < WIZARD_STEPS.length - 1 && isStepValid(form, i)
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  className={`wiz-rail-item ${isCurrent ? "is-current" : ""} ${isDone ? "is-done" : ""}`}
+                  onClick={() => setStep(i)}
+                >
+                  <span className="wiz-dot">{isDone ? <Icon name="check" className="text-[13px]" /> : i + 1}</span>
+                  <span className="wiz-rail-label">{s.label}</span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        <form id="tx-wizard" ref={stepRef} className="wiz-step" onSubmit={handleSubmit}>
+          {step === 0 && <ValorStep form={form} patch={patch} />}
+          {step === 1 && <PagamentoStep form={form} patch={patch} cards={cards} banks={banks} editMode={editMode} />}
+          {step === 2 && <CategoriaStep form={form} patch={patch} categories={categories} />}
+          {step === 3 && <QuandoStep form={form} patch={patch} editMode={editMode} />}
+          {step === 4 && <OpcionaisStep form={form} patch={patch} />}
+          {step === 5 && (
+            <RevisaoStep form={form} patch={patch} cards={cards} banks={banks} categories={categories} onGoTo={setStep} />
+          )}
+        </form>
+      </Dialog>
+
+      {seriesKind && pendingPayload && (
+        <SeriesScopeDialog
+          open
+          title={seriesKind === "recurring" ? "Editar recorrente" : "Editar parcelamento"}
+          question={
+            seriesKind === "recurring"
+              ? "Aplicar a apenas esta, desta em diante, ou a todas as recorrências?"
+              : "Aplicar a apenas esta, desta em diante, ou a todas as parcelas?"
+          }
+          note={seriesScopeNote}
+          options={seriesScopeOptions}
+          onClose={() => setPendingPayload(null)}
+        />
+      )}
+    </>
   )
 }

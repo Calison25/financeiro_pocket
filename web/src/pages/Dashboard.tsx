@@ -449,7 +449,7 @@ export function Dashboard() {
                           {bank && (<><span className="dot" /><span>{bank.name}</span></>)}
                         </div>
                       </div>
-                      <div className={`tx-amount ${tx.type === "INCOME" ? "positive" : "negative"} ${tx.is_scheduled ? "scheduled" : ""}`}>
+                      <div className={`tx-amount ${tx.type === "INCOME" ? "positive" : "negative"} ${tx.is_scheduled && !tx.is_realized ? "scheduled" : ""}`}>
                         {tx.type === "INCOME" ? "+" : "-"}<MoneyValue value={tx.amount} />
                       </div>
                     </div>
