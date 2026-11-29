@@ -11,6 +11,7 @@ from api.application.use_cases.transaction_use_cases import (
 )
 from api.domain.entities.transaction import Transaction
 from api.domain.value_objects.transaction_type import TransactionType
+from api.tests.application.subcategory_fakes import FakeSubcategoryRepo
 
 # ---------------------------------------------------------------------------
 # Helpers / Fakes
@@ -73,6 +74,7 @@ def _run_create(data: TransactionCreate) -> list:
         transaction_repo=FakeTransactionRepo(),
         category_repo=FakeCategoryRepo(),
         card_repo=FakeCardRepo(),
+        subcategory_repo=FakeSubcategoryRepo(),
     )
     return asyncio.run(use_case.execute(data, _HOUSEHOLD_ID))
 
@@ -158,7 +160,10 @@ def test_update_com_null_reseta_para_dia_1_da_competencia():
     tx = _existing_transaction()
     repo = FakeTransactionRepo(transaction=tx)
     use_case = UpdateTransactionUseCase(
-        repo=repo, card_repo=FakeCardRepo(), category_repo=FakeCategoryRepo()
+        repo=repo,
+        card_repo=FakeCardRepo(),
+        category_repo=FakeCategoryRepo(),
+        subcategory_repo=FakeSubcategoryRepo(),
     )
 
     updated = asyncio.run(
@@ -172,7 +177,10 @@ def test_update_com_data_real_explicita_mantem():
     tx = _existing_transaction()
     repo = FakeTransactionRepo(transaction=tx)
     use_case = UpdateTransactionUseCase(
-        repo=repo, card_repo=FakeCardRepo(), category_repo=FakeCategoryRepo()
+        repo=repo,
+        card_repo=FakeCardRepo(),
+        category_repo=FakeCategoryRepo(),
+        subcategory_repo=FakeSubcategoryRepo(),
     )
 
     updated = asyncio.run(
@@ -188,7 +196,10 @@ def test_update_sem_tocar_no_campo_preserva():
     tx = _existing_transaction()
     repo = FakeTransactionRepo(transaction=tx)
     use_case = UpdateTransactionUseCase(
-        repo=repo, card_repo=FakeCardRepo(), category_repo=FakeCategoryRepo()
+        repo=repo,
+        card_repo=FakeCardRepo(),
+        category_repo=FakeCategoryRepo(),
+        subcategory_repo=FakeSubcategoryRepo(),
     )
 
     updated = asyncio.run(

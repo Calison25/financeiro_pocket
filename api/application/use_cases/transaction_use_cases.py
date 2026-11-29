@@ -14,6 +14,10 @@ from api.application.dtos.transaction_dto import (
     TransactionUpdate,
 )
 from api.domain.entities.category import Category, find_by_normalized_name
+from api.domain.entities.subcategory import (
+    ensure_subcategory_fits,
+    subcategory_after_category_change,
+)
 from api.domain.entities.transaction import (
     SeriesFields,
     SeriesRef,
@@ -27,6 +31,7 @@ from api.domain.entities.transaction import (
 from api.domain.exceptions import DomainException, ForbiddenError, NotFoundError
 from api.domain.repositories.card_repository import CardRepository
 from api.domain.repositories.category_repository import CategoryRepository
+from api.domain.repositories.subcategory_repository import SubcategoryRepository
 from api.domain.repositories.transaction_repository import TransactionRepository
 from api.domain.value_objects.series_scope import SeriesKind
 
@@ -66,10 +71,27 @@ async def _get_or_create_category_id(
     return created_category.id
 
 
+async def _validated_subcategory_id(
+    subcategory_repo: SubcategoryRepository,
+    subcategory_id: UUID | None,
+    category_id: UUID | None,
+    household_id: UUID,
+) -> UUID | None:
+    """Confere que a subcategoria existe, é do household e da categoria dada."""
+    if subcategory_id is None:
+        return None
+    subcategory = await subcategory_repo.get_by_id(subcategory_id)
+    if subcategory is None:
+        raise NotFoundError("Subcategory", str(subcategory_id))
+    ensure_subcategory_fits(subcategory, category_id, household_id)
+    return subcategory_id
+
+
 async def _resolve_update_data(
     data: TransactionUpdate,
     transaction: Transaction,
     category_repo: CategoryRepository,
+    subcategory_repo: SubcategoryRepository,
     household_id: UUID,
 ) -> dict:
     """Resolve o payload parcial de edição no dict que será aplicado à transação.
@@ -77,7 +99,9 @@ async def _resolve_update_data(
     Só considera os campos realmente enviados (exclude_unset), traduz
     `custom_category_name` em `category_id` via get-or-create e trata
     `transaction_date` como obrigatória: limpar o campo significa voltar ao
-    default (dia 1 da competência), nunca ficar NULL.
+    default (dia 1 da competência), nunca ficar NULL. A subcategoria enviada
+    é validada contra a categoria efetiva; sem ela, trocar de categoria zera
+    a subcategoria antiga.
     """
     update_data = data.model_dump(exclude_unset=True)
     if update_data.get("transaction_date", ...) is None:
@@ -88,7 +112,28 @@ async def _resolve_update_data(
         update_data["category_id"] = await _get_or_create_category_id(
             category_repo, custom_category_name, household_id
         )
+    await _resolve_subcategory(update_data, transaction, subcategory_repo, household_id)
     return update_data
+
+
+async def _resolve_subcategory(
+    update_data: dict,
+    transaction: Transaction,
+    subcategory_repo: SubcategoryRepository,
+    household_id: UUID,
+) -> None:
+    effective_category_id = update_data.get("category_id", transaction.category_id)
+    if "subcategory_id" in update_data:
+        update_data["subcategory_id"] = await _validated_subcategory_id(
+            subcategory_repo,
+            update_data["subcategory_id"],
+            effective_category_id,
+            household_id,
+        )
+    elif effective_category_id != transaction.category_id:
+        update_data["subcategory_id"] = subcategory_after_category_change(
+            transaction.category_id, effective_category_id, transaction.subcategory_id
+        )
 
 
 def classify_transaction(tx: Transaction) -> str:
@@ -181,10 +226,12 @@ class CreateTransactionUseCase:
         transaction_repo: TransactionRepository,
         category_repo: CategoryRepository,
         card_repo: CardRepository,
+        subcategory_repo: SubcategoryRepository,
     ):
         self._transaction_repo = transaction_repo
         self._category_repo = category_repo
         self._card_repo = card_repo
+        self._subcategory_repo = subcategory_repo
 
     async def execute(
         self, data: TransactionCreate, household_id: UUID
@@ -198,19 +245,31 @@ class CreateTransactionUseCase:
                 "Recorrência e parcelamento são mutuamente exclusivos"
             )
 
+        creates_new_category = not data.category_id and bool(data.custom_category_name)
+        if creates_new_category and data.subcategory_id is not None:
+            raise DomainException(
+                "Subcategoria não pode ser informada junto com uma categoria nova"
+            )
+
         category_id = data.category_id
-        if not category_id and data.custom_category_name:
+        if creates_new_category:
             category_id = await _get_or_create_category_id(
                 self._category_repo, data.custom_category_name, household_id
             )
+        subcategory_id = await _validated_subcategory_id(
+            self._subcategory_repo, data.subcategory_id, category_id, household_id
+        )
 
         if data.is_recurring:
-            return await self._create_recurring(data, category_id)
+            return await self._create_recurring(data, category_id, subcategory_id)
 
-        return await self._create_installments(data, category_id)
+        return await self._create_installments(data, category_id, subcategory_id)
 
     async def _create_recurring(
-        self, data: TransactionCreate, category_id: UUID | None
+        self,
+        data: TransactionCreate,
+        category_id: UUID | None,
+        subcategory_id: UUID | None,
     ) -> list[TransactionResponse]:
         recurring_id = uuid4()
         now = datetime.now(UTC)
@@ -224,6 +283,7 @@ class CreateTransactionUseCase:
                 amount=data.amount,
                 type=data.type,
                 category_id=category_id,
+                subcategory_id=subcategory_id,
                 date=(tx_date := self._advance_month(data.date, i)),
                 transaction_date=self._apply_day(tx_date, base_real.day),
                 is_scheduled=data.is_scheduled,
@@ -244,7 +304,10 @@ class CreateTransactionUseCase:
         ]
 
     async def _create_installments(
-        self, data: TransactionCreate, category_id: UUID | None
+        self,
+        data: TransactionCreate,
+        category_id: UUID | None,
+        subcategory_id: UUID | None,
     ) -> list[TransactionResponse]:
         installments = data.installments or 1
         installment_amount = (data.amount / installments).quantize(
@@ -273,6 +336,7 @@ class CreateTransactionUseCase:
                     amount=installment_amount,
                     type=data.type,
                     category_id=category_id,
+                    subcategory_id=subcategory_id,
                     date=tx_date,
                     transaction_date=real_date,
                     is_scheduled=data.is_scheduled,
@@ -319,10 +383,12 @@ class UpdateTransactionUseCase:
         repo: TransactionRepository,
         card_repo: CardRepository,
         category_repo: CategoryRepository,
+        subcategory_repo: SubcategoryRepository,
     ):
         self._repo = repo
         self._card_repo = card_repo
         self._category_repo = category_repo
+        self._subcategory_repo = subcategory_repo
 
     async def execute(
         self, transaction_id: UUID, data: TransactionUpdate, household_id: UUID
@@ -335,7 +401,11 @@ class UpdateTransactionUseCase:
             raise ForbiddenError("Acesso negado a este recurso")
 
         update_data = await _resolve_update_data(
-            data, transaction, self._category_repo, household_id
+            data,
+            transaction,
+            self._category_repo,
+            self._subcategory_repo,
+            household_id,
         )
         updated_txn = transaction.model_copy(update=update_data)
         updated = await self._repo.update(updated_txn)
@@ -409,7 +479,7 @@ class UpdateTransactionGroupUseCase:
     que são só dela: `date`, `is_scheduled`, `scheduled_date` e `is_realized`
     (mesma paridade do PUT /{id} avulso). As outras ocorrências recebem
     apenas os campos de série (descrição-base com o sufixo de parcela de cada
-    uma, valor, tipo, categoria, notas, is_bill e a data real): `is_realized`
+    uma, valor, tipo, categoria, subcategoria, notas, is_bill e a data real): `is_realized`
     NÃO se propaga a elas — cada uma mantém seu próprio status de realização.
     `is_recurring` é sempre ignorado do payload, no alvo e nas demais: o
     vínculo com a série é estabelecido na criação e uma edição nunca pode
@@ -426,10 +496,12 @@ class UpdateTransactionGroupUseCase:
         repo: TransactionRepository,
         card_repo: CardRepository,
         category_repo: CategoryRepository,
+        subcategory_repo: SubcategoryRepository,
     ):
         self._repo = repo
         self._card_repo = card_repo
         self._category_repo = category_repo
+        self._subcategory_repo = subcategory_repo
 
     async def execute(
         self,
@@ -453,7 +525,11 @@ class UpdateTransactionGroupUseCase:
             raise DomainException("Transação não pertence a uma série")
 
         update_data = await _resolve_update_data(
-            data, transaction, self._category_repo, household_id
+            data,
+            transaction,
+            self._category_repo,
+            self._subcategory_repo,
+            household_id,
         )
         fields = _series_fields_from(transaction.model_copy(update=update_data))
         target = _apply_to_target(transaction, update_data, fields, ref.kind)
@@ -515,6 +591,7 @@ def _series_fields_from(transaction: Transaction) -> SeriesFields:
         amount=transaction.amount,
         type=transaction.type,
         category_id=transaction.category_id,
+        subcategory_id=transaction.subcategory_id,
         notes=transaction.notes,
         is_bill=transaction.is_bill,
         transaction_date=(

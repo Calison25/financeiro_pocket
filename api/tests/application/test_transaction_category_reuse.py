@@ -14,6 +14,7 @@ from api.application.use_cases.transaction_use_cases import (
 from api.domain.entities.category import Category
 from api.domain.entities.transaction import Transaction
 from api.domain.value_objects.transaction_type import TransactionType
+from api.tests.application.subcategory_fakes import FakeSubcategoryRepo
 
 # ---------------------------------------------------------------------------
 # Helpers / Fakes
@@ -133,6 +134,7 @@ def test_create_com_custom_category_name_existente_reutiliza_categoria():
         transaction_repo=FakeTransactionRepo(),
         category_repo=category_repo,
         card_repo=FakeCardRepo(),
+        subcategory_repo=FakeSubcategoryRepo(),
     )
 
     created = asyncio.run(
@@ -150,6 +152,7 @@ def test_create_com_custom_category_name_inexistente_cria_categoria_normalmente(
         transaction_repo=FakeTransactionRepo(),
         category_repo=category_repo,
         card_repo=FakeCardRepo(),
+        subcategory_repo=FakeSubcategoryRepo(),
     )
 
     created = asyncio.run(
@@ -167,6 +170,7 @@ def test_create_sem_custom_category_name_nao_consulta_categorias():
         transaction_repo=FakeTransactionRepo(),
         category_repo=category_repo,
         card_repo=FakeCardRepo(),
+        subcategory_repo=FakeSubcategoryRepo(),
     )
 
     created = asyncio.run(use_case.execute(_create_data(), _HOUSEHOLD_ID))
@@ -187,7 +191,10 @@ def test_update_com_custom_category_name_existente_reutiliza_categoria():
     category_repo = FakeCategoryRepo(existing=[existing])
     transaction_repo = FakeTransactionRepo(transaction=tx)
     use_case = UpdateTransactionUseCase(
-        repo=transaction_repo, card_repo=FakeCardRepo(), category_repo=category_repo
+        repo=transaction_repo,
+        card_repo=FakeCardRepo(),
+        category_repo=category_repo,
+        subcategory_repo=FakeSubcategoryRepo(),
     )
 
     updated = asyncio.run(
@@ -205,7 +212,10 @@ def test_update_com_custom_category_name_inexistente_cria_categoria():
     category_repo = FakeCategoryRepo(existing=[])
     transaction_repo = FakeTransactionRepo(transaction=tx)
     use_case = UpdateTransactionUseCase(
-        repo=transaction_repo, card_repo=FakeCardRepo(), category_repo=category_repo
+        repo=transaction_repo,
+        card_repo=FakeCardRepo(),
+        category_repo=category_repo,
+        subcategory_repo=FakeSubcategoryRepo(),
     )
 
     updated = asyncio.run(
@@ -225,7 +235,10 @@ def test_update_com_category_id_explicito_ignora_custom_category_name():
     category_repo = FakeCategoryRepo(existing=[])
     transaction_repo = FakeTransactionRepo(transaction=tx)
     use_case = UpdateTransactionUseCase(
-        repo=transaction_repo, card_repo=FakeCardRepo(), category_repo=category_repo
+        repo=transaction_repo,
+        card_repo=FakeCardRepo(),
+        category_repo=category_repo,
+        subcategory_repo=FakeSubcategoryRepo(),
     )
 
     updated = asyncio.run(

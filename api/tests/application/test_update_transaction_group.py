@@ -18,6 +18,7 @@ from api.domain.entities.category import Category
 from api.domain.entities.transaction import Transaction, apply_day
 from api.domain.exceptions import DomainException, ForbiddenError, NotFoundError
 from api.domain.value_objects.transaction_type import TransactionType
+from api.tests.application.subcategory_fakes import FakeSubcategoryRepo, make_subcategory
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -191,6 +192,7 @@ def _build_use_case(
     *,
     household_id: UUID = _HOUSEHOLD_ID,
     category_repo: FakeCategoryRepo | None = None,
+    subcategory_repo: FakeSubcategoryRepo | None = None,
 ) -> tuple[UpdateTransactionGroupUseCase, FakeTransactionRepo, FakeCategoryRepo]:
     repo = FakeTransactionRepo(transactions)
     categories = category_repo or FakeCategoryRepo()
@@ -198,6 +200,7 @@ def _build_use_case(
         repo=repo,
         card_repo=FakeCardRepo(household_id),
         category_repo=categories,
+        subcategory_repo=subcategory_repo or FakeSubcategoryRepo(),
     )
     return use_case, repo, categories
 
@@ -457,3 +460,44 @@ def test_escreve_somente_as_ocorrencias_alteradas():
 
     assert result.updated == 1
     assert [t.id for t in repo.update_many_calls[0]] == [divergente.id]
+
+
+def test_edicao_de_serie_propaga_a_subcategoria_para_todas_as_ocorrencias():
+    category_id = uuid4()
+    subcategory = make_subcategory(category_id, _HOUSEHOLD_ID)
+    series = _make_installment_series(6, uuid4(), category_id=category_id)
+    use_case, repo, _categories = _build_use_case(
+        series, subcategory_repo=FakeSubcategoryRepo([subcategory])
+    )
+    data = TransactionUpdate(subcategory_id=subcategory.id)
+
+    result = asyncio.run(
+        use_case.execute(series[2].id, data, _HOUSEHOLD_ID, scope="all")
+    )
+
+    assert result.updated == 6
+    assert {t.subcategory_id for t in result.transactions} == {subcategory.id}
+    for original in series:
+        assert repo.current(original.id).subcategory_id == subcategory.id
+
+
+def test_edicao_de_serie_trocando_categoria_zera_a_subcategoria():
+    category_id = uuid4()
+    subcategory = make_subcategory(category_id, _HOUSEHOLD_ID)
+    series = _make_recurring_series(
+        12, uuid4(), category_id=category_id, subcategory_id=subcategory.id
+    )
+    nova_categoria = uuid4()
+    use_case, repo, _categories = _build_use_case(
+        series, subcategory_repo=FakeSubcategoryRepo([subcategory])
+    )
+    data = TransactionUpdate(category_id=nova_categoria)
+
+    result = asyncio.run(
+        use_case.execute(series[0].id, data, _HOUSEHOLD_ID, scope="all")
+    )
+
+    assert all(t.category_id == nova_categoria for t in result.transactions)
+    assert all(t.subcategory_id is None for t in result.transactions)
+    for original in series:
+        assert repo.current(original.id).subcategory_id is None

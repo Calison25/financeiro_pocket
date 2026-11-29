@@ -216,8 +216,9 @@ class PostgresTransactionRepository:
                     (id, card_id, description, amount, type, category_id,
                      date, transaction_date, is_scheduled, scheduled_date, is_realized,
                      is_recurring, is_bill, recurring_transaction_id, installment_group_id,
-                     notes, created_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+                     notes, created_at, subcategory_id)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
+                        $18)
                 RETURNING *
                 """,
                 transaction.id,
@@ -237,6 +238,7 @@ class PostgresTransactionRepository:
                 transaction.installment_group_id,
                 transaction.notes,
                 transaction.created_at,
+                transaction.subcategory_id,
             )
         return self._row_to_transaction(row)
 
@@ -244,7 +246,7 @@ class PostgresTransactionRepository:
         if not transactions:
             return []
 
-        columns_per_row = 17
+        columns_per_row = 18
         values_sql_parts: list[str] = []
         params: list = []
         for i, tx in enumerate(transactions):
@@ -269,6 +271,7 @@ class PostgresTransactionRepository:
                 tx.installment_group_id,
                 tx.notes,
                 tx.created_at,
+                tx.subcategory_id,
             ])
 
         query = f"""
@@ -276,7 +279,7 @@ class PostgresTransactionRepository:
                 (id, card_id, description, amount, type, category_id,
                  date, transaction_date, is_scheduled, scheduled_date, is_realized,
                  is_recurring, is_bill, recurring_transaction_id, installment_group_id,
-                 notes, created_at)
+                 notes, created_at, subcategory_id)
             VALUES {", ".join(values_sql_parts)}
             RETURNING *
         """
@@ -294,7 +297,7 @@ class PostgresTransactionRepository:
                     date = $6, transaction_date = $7, is_scheduled = $8, scheduled_date = $9,
                     is_realized = $10, notes = $11, is_recurring = $12,
                     is_bill = $13, recurring_transaction_id = $14,
-                    installment_group_id = $15
+                    installment_group_id = $15, subcategory_id = $16
                 WHERE id = $1
                 RETURNING *
                 """,
@@ -313,6 +316,7 @@ class PostgresTransactionRepository:
                 transaction.is_bill,
                 transaction.recurring_transaction_id,
                 transaction.installment_group_id,
+                transaction.subcategory_id,
             )
         if row is None:
             return None
@@ -334,6 +338,7 @@ class PostgresTransactionRepository:
         amounts: list[Decimal] = []
         types: list[str] = []
         category_ids: list[UUID | None] = []
+        subcategory_ids: list[UUID | None] = []
         dates: list[date] = []
         transaction_dates: list[date] = []
         is_scheduled_list: list[bool] = []
@@ -349,6 +354,7 @@ class PostgresTransactionRepository:
             amounts.append(tx.amount)
             types.append(tx.type.value)
             category_ids.append(tx.category_id)
+            subcategory_ids.append(tx.subcategory_id)
             dates.append(tx.date)
             transaction_dates.append(tx.transaction_date)
             is_scheduled_list.append(tx.is_scheduled)
@@ -366,14 +372,15 @@ class PostgresTransactionRepository:
                     category_id = v.category_id, date = v.date, transaction_date = v.transaction_date,
                     is_scheduled = v.is_scheduled, scheduled_date = v.scheduled_date,
                     is_realized = v.is_realized, is_recurring = v.is_recurring,
-                    is_bill = v.is_bill, notes = v.notes
+                    is_bill = v.is_bill, notes = v.notes, subcategory_id = v.subcategory_id
                 FROM unnest($1::uuid[], $2::text[], $3::numeric[], $4::text[], $5::uuid[],
                             $6::date[], $7::date[], $8::boolean[], $9::date[], $10::boolean[],
-                            $11::boolean[], $12::boolean[], $13::text[])
+                            $11::boolean[], $12::boolean[], $13::text[], $14::uuid[])
                      AS v(id, description, amount, type, category_id, date, transaction_date,
-                          is_scheduled, scheduled_date, is_realized, is_recurring, is_bill, notes)
+                          is_scheduled, scheduled_date, is_realized, is_recurring, is_bill, notes,
+                          subcategory_id)
                 WHERE t.id = v.id
-                  AND t.card_id IN (SELECT id FROM cards WHERE household_id = $14)
+                  AND t.card_id IN (SELECT id FROM cards WHERE household_id = $15)
                 RETURNING t.*
                 """,
                 ids,
@@ -389,6 +396,7 @@ class PostgresTransactionRepository:
                 is_recurring_list,
                 is_bill_list,
                 notes_list,
+                subcategory_ids,
                 household_id,
             )
         return [self._row_to_transaction(row) for row in rows]
@@ -562,6 +570,7 @@ class PostgresTransactionRepository:
             amount=record["amount"],
             type=TransactionType(record["type"]),
             category_id=record["category_id"],
+            subcategory_id=record["subcategory_id"],
             date=record["date"],
             transaction_date=record["transaction_date"],
             is_scheduled=record["is_scheduled"],

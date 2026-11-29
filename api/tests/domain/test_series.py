@@ -143,6 +143,16 @@ def test_apply_series_fields_preserva_campos_de_identidade_e_estado():
     assert updated.created_at == original.created_at
 
 
+def test_apply_series_fields_propaga_subcategory_id():
+    original = _make_transaction(subcategory_id=uuid4(), created_at=_NOW)
+    new_subcategory_id = uuid4()
+    fields = _make_fields(subcategory_id=new_subcategory_id)
+
+    updated = apply_series_fields(original, fields, SeriesKind.RECURRING)
+
+    assert updated.subcategory_id == new_subcategory_id
+
+
 def test_apply_series_fields_em_parcela_preserva_sufixo_da_ocorrencia():
     original = _make_transaction(description="Antigo (3/8)")
     fields = _make_fields(description="Novo")

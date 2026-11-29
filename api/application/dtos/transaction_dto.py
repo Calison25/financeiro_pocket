@@ -13,6 +13,7 @@ class TransactionCreate(BaseModel):
     amount: Decimal = Field(gt=0)
     type: TransactionType
     category_id: UUID | None = None
+    subcategory_id: UUID | None = None
     custom_category_name: str | None = Field(default=None, max_length=100)
     date: dt.date
     transaction_date: dt.date | None = None
@@ -29,6 +30,7 @@ class TransactionUpdate(BaseModel):
     amount: Decimal | None = Field(default=None, gt=0)
     type: TransactionType | None = None
     category_id: UUID | None = None
+    subcategory_id: UUID | None = None
     custom_category_name: str | None = Field(default=None, max_length=100)
     date: dt.date | None = None
     transaction_date: dt.date | None = None
@@ -57,6 +59,7 @@ class TransactionResponse(BaseModel):
     amount: Decimal
     type: TransactionType
     category_id: UUID | None
+    subcategory_id: UUID | None = None
     date: dt.date
     transaction_date: dt.date | None = None
     is_scheduled: bool

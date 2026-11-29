@@ -7,6 +7,9 @@ from api.infrastructure.persistence.postgres_bank_repository import (
 from api.infrastructure.persistence.postgres_category_repository import (
     PostgresCategoryRepository,
 )
+from api.infrastructure.persistence.postgres_subcategory_repository import (
+    PostgresSubcategoryRepository,
+)
 from api.infrastructure.persistence.postgres_card_repository import (
     PostgresCardRepository,
 )
@@ -35,6 +38,10 @@ from api.application.use_cases.category_use_cases import (
     CreateCategoryUseCase,
     DeleteCategoryUseCase,
     ListCategoriesUseCase,
+)
+from api.application.use_cases.subcategory_use_cases import (
+    CreateSubcategoryUseCase,
+    ListSubcategoriesUseCase,
 )
 from api.application.use_cases.card_use_cases import (
     CreateCardUseCase,
@@ -90,6 +97,12 @@ def get_category_repository(
     pool: asyncpg.Pool = Depends(get_db_pool),
 ) -> PostgresCategoryRepository:
     return PostgresCategoryRepository(pool)
+
+
+def get_subcategory_repository(
+    pool: asyncpg.Pool = Depends(get_db_pool),
+) -> PostgresSubcategoryRepository:
+    return PostgresSubcategoryRepository(pool)
 
 
 def get_card_repository(
@@ -170,6 +183,27 @@ def get_delete_category(
     return DeleteCategoryUseCase(repo)
 
 
+# --- Use case factories: Subcategory ---
+
+
+def get_list_subcategories(
+    category_repo: PostgresCategoryRepository = Depends(get_category_repository),
+    subcategory_repo: PostgresSubcategoryRepository = Depends(
+        get_subcategory_repository
+    ),
+) -> ListSubcategoriesUseCase:
+    return ListSubcategoriesUseCase(category_repo, subcategory_repo)
+
+
+def get_create_subcategory(
+    category_repo: PostgresCategoryRepository = Depends(get_category_repository),
+    subcategory_repo: PostgresSubcategoryRepository = Depends(
+        get_subcategory_repository
+    ),
+) -> CreateSubcategoryUseCase:
+    return CreateSubcategoryUseCase(category_repo, subcategory_repo)
+
+
 # --- Use case factories: Card ---
 
 
@@ -218,24 +252,35 @@ def get_create_transaction(
     transaction_repo: PostgresTransactionRepository = Depends(get_transaction_repository),
     category_repo: PostgresCategoryRepository = Depends(get_category_repository),
     card_repo: PostgresCardRepository = Depends(get_card_repository),
+    subcategory_repo: PostgresSubcategoryRepository = Depends(
+        get_subcategory_repository
+    ),
 ) -> CreateTransactionUseCase:
-    return CreateTransactionUseCase(transaction_repo, category_repo, card_repo)
+    return CreateTransactionUseCase(
+        transaction_repo, category_repo, card_repo, subcategory_repo
+    )
 
 
 def get_update_transaction(
     repo: PostgresTransactionRepository = Depends(get_transaction_repository),
     card_repo: PostgresCardRepository = Depends(get_card_repository),
     category_repo: PostgresCategoryRepository = Depends(get_category_repository),
+    subcategory_repo: PostgresSubcategoryRepository = Depends(
+        get_subcategory_repository
+    ),
 ) -> UpdateTransactionUseCase:
-    return UpdateTransactionUseCase(repo, card_repo, category_repo)
+    return UpdateTransactionUseCase(repo, card_repo, category_repo, subcategory_repo)
 
 
 def get_update_transaction_group(
     repo: PostgresTransactionRepository = Depends(get_transaction_repository),
     card_repo: PostgresCardRepository = Depends(get_card_repository),
     category_repo: PostgresCategoryRepository = Depends(get_category_repository),
+    subcategory_repo: PostgresSubcategoryRepository = Depends(
+        get_subcategory_repository
+    ),
 ) -> UpdateTransactionGroupUseCase:
-    return UpdateTransactionGroupUseCase(repo, card_repo, category_repo)
+    return UpdateTransactionGroupUseCase(repo, card_repo, category_repo, subcategory_repo)
 
 
 def get_set_transactions_realized(

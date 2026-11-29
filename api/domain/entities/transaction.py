@@ -30,6 +30,7 @@ class Transaction(BaseModel):
     amount: Decimal
     type: TransactionType
     category_id: UUID | None = None
+    subcategory_id: UUID | None = None
     date: date
     transaction_date: date | None = None
     is_scheduled: bool = False
@@ -116,6 +117,7 @@ class SeriesFields(BaseModel):
     amount: Decimal
     type: TransactionType
     category_id: UUID | None
+    subcategory_id: UUID | None = None
     notes: str | None
     is_bill: bool
     transaction_date: date
@@ -142,6 +144,7 @@ def apply_series_fields(
             "amount": fields.amount,
             "type": fields.type,
             "category_id": fields.category_id,
+            "subcategory_id": fields.subcategory_id,
             "notes": fields.notes,
             "is_bill": fields.is_bill,
             "transaction_date": transaction_date,

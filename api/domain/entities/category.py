@@ -24,6 +24,9 @@ class Category(BaseModel):
     def is_other(self) -> bool:
         return self.normalized_name == OTHER_CATEGORY_NAME
 
+    def is_visible_to(self, household_id: UUID) -> bool:
+        return self.is_default or self.household_id == household_id
+
 
 def find_by_normalized_name(
     name: str, categories: list[Category]
