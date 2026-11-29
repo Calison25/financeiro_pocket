@@ -6,6 +6,7 @@ class Settings(BaseSettings):
     environment: str = "development"
     supabase_url: str = ""
     cors_origins: str = ""
+    cron_secret: str = ""
 
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8", "extra": "ignore"}
 

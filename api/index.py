@@ -21,6 +21,7 @@ from api.infrastructure.http.dashboard_router import router as dashboard_router
 from api.infrastructure.http.auth_router import router as auth_router
 from api.infrastructure.http.household_router import router as household_router
 from api.infrastructure.http.expense_goal_router import router as expense_goal_router
+from api.infrastructure.http.cron_router import router as cron_router
 
 logger = logging.getLogger("myfinance")
 
@@ -73,6 +74,7 @@ app.include_router(transaction_router, prefix="/api/transactions", tags=["Transa
 app.include_router(category_router, prefix="/api/categories", tags=["Categories"])
 app.include_router(dashboard_router, prefix="/api/dashboard", tags=["Dashboard"])
 app.include_router(expense_goal_router, prefix="/api/expense-goal", tags=["ExpenseGoal"])
+app.include_router(cron_router, prefix="/api/cron", tags=["Cron"])
 
 
 @app.exception_handler(NotFoundError)
