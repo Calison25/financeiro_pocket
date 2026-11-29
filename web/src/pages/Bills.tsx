@@ -2,6 +2,7 @@ import { useState, useMemo, useEffect } from "react"
 import { Icon } from "@/components/ui/Icon"
 import { MoneyValue } from "@/components/ui/MoneyValue"
 import { useFinanceStore } from "@/stores/finance-store"
+import { cardBillForMonth } from "@/lib/card-bill"
 
 interface BillItem {
   id: string
@@ -24,6 +25,7 @@ interface CardSection {
   remainderTxIds: string[]
   remainderAmount: number
   remainderPaid: boolean
+  refunds: BillItem[]
 }
 
 export function Bills() {
@@ -37,8 +39,6 @@ export function Bills() {
 
   const [year, month] = selectedMonth.split("-").map(Number)
   const monthLabel = new Date(year, month - 1, 15).toLocaleDateString("pt-BR", { month: "long", year: "numeric" })
-  const monthStart = `${selectedMonth}-01`
-  const monthEnd = new Date(year, month, 0).toISOString().slice(0, 10)
 
   useEffect(() => { ensureMonths([selectedMonth]) }, [selectedMonth, ensureMonths])
 
@@ -61,8 +61,7 @@ export function Bills() {
     const plain: BillItem[] = transactions
       .filter(
         (t) =>
-          t.date >= monthStart &&
-          t.date <= monthEnd &&
+          t.date.startsWith(selectedMonth) &&
           t.is_bill &&
           !creditCardIds.has(t.card_id),
       )
@@ -77,22 +76,34 @@ export function Bills() {
 
     const sections: CardSection[] = creditCards
       .map((card) => {
-        const cardTxs = transactions.filter(
-          (t) =>
-            t.card_id === card.id &&
-            t.type === "EXPENSE" &&
-            t.date >= monthStart &&
-            t.date <= monthEnd,
+        const monthTxs = transactions.filter(
+          (t) => t.card_id === card.id && t.date.startsWith(selectedMonth),
         )
-        if (cardTxs.length === 0) return null
+        const cardTxs = monthTxs.filter((t) => t.type === "EXPENSE")
+        const refundTxs = monthTxs.filter((t) => t.type === "INCOME")
+        if (cardTxs.length === 0 && refundTxs.length === 0) return null
+
+        const bill = cardBillForMonth(transactions, card.id, selectedMonth)
 
         const individuals = cardTxs.filter((t) => t.is_bill)
         const remainder = cardTxs.filter((t) => !t.is_bill)
-        const total = cardTxs.reduce((acc, t) => acc + t.amount, 0)
-        const remainderAmount = remainder.reduce((acc, t) => acc + t.amount, 0)
+        const remainderAmount = Math.max(
+          0,
+          remainder.reduce((acc, t) => acc + t.amount, 0) - bill.refunds,
+        )
         const bank = banks.find((b) => b.id === card.bank_id)
 
         const individualBills: BillItem[] = individuals
+          .map((tx) => ({
+            id: tx.id,
+            description: tx.description,
+            amount: tx.amount,
+            dueDay: Number(tx.date.slice(8, 10)),
+            isPaid: tx.is_realized,
+          }))
+          .sort((a, b) => a.dueDay - b.dueDay)
+
+        const refunds: BillItem[] = refundTxs
           .map((tx) => ({
             id: tx.id,
             description: tx.description,
@@ -108,20 +119,21 @@ export function Bills() {
           bankColor: bank?.color ?? null,
           bankInitials: bank?.name?.slice(0, 2).toUpperCase() ?? "CC",
           dueDay: card.due_day ?? 1,
-          total,
-          isPaid: cardTxs.every((t) => t.is_realized),
+          total: bill.total,
+          isPaid: cardTxs.length > 0 && cardTxs.every((t) => t.is_realized),
           allTxIds: cardTxs.map((t) => t.id),
           individualBills,
           remainderTxIds: remainder.map((t) => t.id),
           remainderAmount,
           remainderPaid: remainder.length > 0 && remainder.every((t) => t.is_realized),
+          refunds,
         } as CardSection
       })
       .filter((s): s is CardSection => s !== null)
       .sort((a, b) => a.dueDay - b.dueDay)
 
     return { plainBills: plain, cardSections: sections }
-  }, [transactions, cards, banks, selectedMonth, monthStart, monthEnd])
+  }, [transactions, cards, banks, selectedMonth])
 
   const totalAmount =
     plainBills.reduce((acc, b) => acc + b.amount, 0) +
@@ -131,8 +143,11 @@ export function Bills() {
     cardSections.reduce(
       (acc, s) =>
         acc +
-        s.individualBills.filter((b) => b.isPaid).reduce((a, b) => a + b.amount, 0) +
-        (s.remainderPaid ? s.remainderAmount : 0),
+        Math.min(
+          s.total,
+          s.individualBills.filter((b) => b.isPaid).reduce((a, b) => a + b.amount, 0) +
+            (s.remainderPaid ? s.remainderAmount : 0),
+        ),
       0,
     )
   const pendingAmount = totalAmount - paidAmount
@@ -279,7 +294,7 @@ export function Bills() {
 
           {/* Card sections */}
           {cardSections.map((section) => {
-            const hasIndividuals = section.individualBills.length > 0
+            const hasIndividuals = section.individualBills.length > 0 || section.refunds.length > 0
             const open = isExpanded(section.cardId, hasIndividuals)
             const isOverdue = isCurrentMonth && section.dueDay < todayDay && !section.isPaid
             const headerLoadingKey = `card-${section.cardId}`
@@ -308,7 +323,7 @@ export function Bills() {
                     <p className={`text-sm font-bold truncate ${section.isPaid ? "line-through opacity-50" : ""}`}>{section.title}</p>
                     <p className="text-[10px] text-on-surface-variant">
                       Fatura · Vence dia {section.dueDay}
-                      {hasIndividuals && ` · ${section.individualBills.length} marcado(s)`}
+                      {section.individualBills.length > 0 && ` · ${section.individualBills.length} marcado(s)`}
                     </p>
                   </div>
                   <div className="text-right shrink-0">
@@ -359,6 +374,17 @@ export function Bills() {
                         </div>
                       )
                     })}
+                    {section.refunds.map((refund) => (
+                      <div key={refund.id} className="flex items-center gap-4 px-5 py-3 pl-12">
+                        <div className="flex-1 min-w-0">
+                          <p className="text-sm font-medium truncate">Estorno · {refund.description}</p>
+                          <p className="text-[10px] text-on-surface-variant">Dia {refund.dueDay}</p>
+                        </div>
+                        <p className="text-sm font-bold text-income shrink-0">
+                          -<MoneyValue value={refund.amount} />
+                        </p>
+                      </div>
+                    ))}
                     {section.remainderAmount > 0 && (() => {
                       const remainderKey = `remainder-${section.cardId}`
                       const loading = loadingId === remainderKey

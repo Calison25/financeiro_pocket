@@ -1,14 +1,26 @@
 import { Icon } from "@/components/ui/Icon"
 import { categoryIconFor, competenceLabel, formatCentsToBRL, shiftCompetence } from "@/lib/transaction-format"
+import { useSubcategories } from "@/hooks/useSubcategories"
 import type { Bank, Card, Category, TransactionType } from "@/types"
-import { isOtherCategory, launchTypeLabel, missingRequired, type WizardForm } from "./wizard-model"
+import {
+  acceptsSubcategory,
+  amountKindLabel,
+  categoryPatch,
+  isOtherCategory,
+  isRefund,
+  launchTypeLabel,
+  missingRequired,
+  typeChangePatch,
+  type WizardForm,
+  type WizardStepId,
+} from "./wizard-model"
 
 interface StepProps {
   form: WizardForm
   patch: (p: Partial<WizardForm>) => void
 }
 
-export function ValorStep({ form, patch }: StepProps) {
+export function ValorStep({ form, patch, editMode }: StepProps & { editMode?: boolean }) {
   return (
     <>
       <div className="wiz-type-toggle">
@@ -16,7 +28,7 @@ export function ValorStep({ form, patch }: StepProps) {
           <button
             key={t}
             type="button"
-            onClick={() => patch(t === "INCOME" && form.srcKind === "card" ? { type: t, srcKind: "account", cardId: "" } : { type: t })}
+            onClick={() => patch(typeChangePatch(form, t, !!editMode))}
             className={`${t === "EXPENSE" ? "despesa" : "receita"} ${form.type === t ? "active" : ""}`}
           >
             {t === "EXPENSE" ? "Despesa" : "Receita"}
@@ -82,7 +94,7 @@ export function PagamentoStep({ form, patch, cards, banks, editMode }: Pagamento
             type="button"
             className={`src-tab ${form.srcKind === "card" ? "active" : ""}`}
             onClick={() => patch({ srcKind: "card", cardId: "" })}
-            disabled={editMode || form.type === "INCOME"}
+            disabled={editMode}
           >
             <Icon name="credit_card" className="text-[14px]" /> Cartão
           </button>
@@ -114,6 +126,7 @@ export function PagamentoStep({ form, patch, cards, banks, editMode }: Pagamento
           )}
         </div>
       </div>
+      {isRefund(form) && <span className="help">Receita em cartão é registrada como estorno e abate a fatura do mês.</span>}
       {editMode && <span className="help">A origem não pode ser alterada na edição.</span>}
     </div>
   )
@@ -138,11 +151,11 @@ export function CategoriaStep({ form, patch, categories }: CategoriaStepProps) {
         placeholder="Buscar categoria"
       />
       <div className="cat-pills" style={{ marginTop: 8 }}>
-        <button type="button" className={`cat-pill ${isOther ? "active" : ""}`} onClick={() => patch({ categoryId: "__other__" })}>
+        <button type="button" className={`cat-pill ${isOther ? "active" : ""}`} onClick={() => patch(categoryPatch(form, "__other__"))}>
           <Icon name="add" className="text-[12px]" /> Outra
         </button>
         {list.map((c) => (
-          <button key={c.id} type="button" className={`cat-pill ${form.categoryId === c.id ? "active" : ""} ${c.is_other ? "is-other" : ""}`} onClick={() => patch({ categoryId: c.id })}>
+          <button key={c.id} type="button" className={`cat-pill ${form.categoryId === c.id ? "active" : ""} ${c.is_other ? "is-other" : ""}`} onClick={() => patch(categoryPatch(form, c.id))}>
             <Icon name={categoryIconFor(c)} className="text-[12px]" />
             {c.name}
           </button>
@@ -297,7 +310,7 @@ interface RevisaoStepProps extends StepProps {
   cards: Card[]
   banks: Bank[]
   categories: Category[]
-  onGoTo: (step: number) => void
+  onGoTo: (stepId: WizardStepId) => void
 }
 
 export function RevisaoStep({ form, cards, banks, categories, onGoTo }: RevisaoStepProps) {
@@ -306,28 +319,31 @@ export function RevisaoStep({ form, cards, banks, categories, onGoTo }: RevisaoS
   const category = categories.find((c) => c.id === form.categoryId)
   const isOther = isOtherCategory(form)
   const missing = missingRequired(form)
+  const { data: subcategories } = useSubcategories(acceptsSubcategory(form, categories) ? form.categoryId : null)
+  const subcategory = subcategories?.find((s) => s.id === form.subcategoryId)
 
   const extras: string[] = []
   if (form.notes.trim()) extras.push("observação")
   if (form.isBill) extras.push("nos vencimentos")
 
-  const rows = [
+  const rows: { label: string; value: string; empty: string; step: WizardStepId }[] = [
     {
-      label: form.type === "EXPENSE" ? "DESPESA" : "RECEITA",
+      label: amountKindLabel(form),
       value: form.amount ? `R$ ${form.amount}` : "",
       empty: "informar valor",
-      step: 0,
+      step: "valor",
     },
-    { label: "DESCRIÇÃO", value: form.description, empty: "sem descrição", step: 0 },
-    { label: "PAGAR COM", value: card ? `${card.name} · ${bank?.name ?? ""}` : "", empty: "escolher origem", step: 1 },
+    { label: "DESCRIÇÃO", value: form.description, empty: "sem descrição", step: "valor" },
+    { label: "PAGAR COM", value: card ? `${card.name} · ${bank?.name ?? ""}` : "", empty: "escolher origem", step: "pagamento" },
     {
       label: "CATEGORIA",
       value: isOther ? form.customCategoryName : category?.name ?? "",
       empty: "escolher categoria",
-      step: 2,
+      step: "categoria",
     },
-    { label: "MÊS / LANÇAMENTO", value: `${competenceLabel(form.competence)} · ${launchTypeLabel(form)}`, empty: "", step: 3 },
-    { label: "OPCIONAIS", value: extras.join(" · "), empty: "nada preenchido", step: 4 },
+    { label: "SUB-CATEGORIA", value: subcategory?.name ?? "", empty: "nenhuma", step: "subcategoria" },
+    { label: "MÊS / LANÇAMENTO", value: `${competenceLabel(form.competence)} · ${launchTypeLabel(form)}`, empty: "", step: "quando" },
+    { label: "OPCIONAIS", value: extras.join(" · "), empty: "nada preenchido", step: "opcionais" },
   ]
 
   return (

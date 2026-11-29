@@ -9,14 +9,17 @@ import {
   WIZARD_STEPS,
   buildAddTransactionPayload,
   buildUpdateTransactionPayload,
+  categoryPatch,
   emptyWizardForm,
   isStepValid,
   missingRequired,
   wizardFormFromTransaction,
   type UpdateTransactionPayload,
   type WizardForm,
+  type WizardStepId,
 } from "./wizard-model"
 import { CategoriaStep, OpcionaisStep, PagamentoStep, QuandoStep, RevisaoStep, ValorStep } from "./wizard-steps"
+import { SubcategoriaStep } from "./SubcategoriaStep"
 import { SeriesScopeDialog, type ScopeOption } from "./SeriesScopeDialog"
 
 interface TransactionWizardProps {
@@ -42,6 +45,8 @@ export function TransactionWizard({ defaultMonth, onClose, onSaved, editingId }:
   const railRef = useRef<HTMLDivElement>(null)
 
   const patch = useCallback((p: Partial<WizardForm>) => setForm((f) => ({ ...f, ...p })), [])
+  const goToStep = (stepId: WizardStepId) => setStep(WIZARD_STEPS.findIndex((s) => s.id === stepId))
+  const goToNextStep = () => setStep((s) => Math.min(WIZARD_STEPS.length - 1, s + 1))
 
   useEffect(() => {
     if (stepRef.current) stepRef.current.scrollTop = 0
@@ -60,14 +65,15 @@ export function TransactionWizard({ defaultMonth, onClose, onSaved, editingId }:
     if (form.categoryId && form.categoryId !== autoCategoryRef.current) return
     const match = transactions.find((t) => baseDescription(t.description).trim().toLowerCase() === desc && t.category_id)
     if (match && match.category_id && match.category_id !== form.categoryId) {
-      patch({ categoryId: match.category_id })
+      patch(categoryPatch(form, match.category_id))
       autoCategoryRef.current = match.category_id
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [form.description, transactions])
 
+  const currentStepId = WIZARD_STEPS[step].id
   const isLast = step === WIZARD_STEPS.length - 1
-  const valid = isStepValid(form, step)
+  const valid = isStepValid(form, currentStepId)
   const missing = missingRequired(form)
   const footerHint = valid ? "" : isLast ? `falta ${missing.join(", ")}` : "preencha os campos obrigatórios"
 
@@ -75,7 +81,7 @@ export function TransactionWizard({ defaultMonth, onClose, onSaved, editingId }:
     e.preventDefault()
     if (!valid) return
     if (!isLast) {
-      setStep((s) => Math.min(WIZARD_STEPS.length - 1, s + 1))
+      goToNextStep()
       return
     }
     if (submitting) return
@@ -147,6 +153,25 @@ export function TransactionWizard({ defaultMonth, onClose, onSaved, editingId }:
       ? "O mês de competência e o agendamento mudam apenas nesta ocorrência. O valor informado é o de cada parcela."
       : "O mês de competência e o agendamento mudam apenas nesta ocorrência."
 
+  function renderStep() {
+    switch (currentStepId) {
+      case "valor":
+        return <ValorStep form={form} patch={patch} editMode={editMode} />
+      case "pagamento":
+        return <PagamentoStep form={form} patch={patch} cards={cards} banks={banks} editMode={editMode} />
+      case "categoria":
+        return <CategoriaStep form={form} patch={patch} categories={categories} />
+      case "subcategoria":
+        return <SubcategoriaStep form={form} patch={patch} categories={categories} onSkip={goToNextStep} />
+      case "quando":
+        return <QuandoStep form={form} patch={patch} editMode={editMode} />
+      case "opcionais":
+        return <OpcionaisStep form={form} patch={patch} />
+      case "revisao":
+        return <RevisaoStep form={form} patch={patch} cards={cards} banks={banks} categories={categories} onGoTo={goToStep} />
+    }
+  }
+
   return (
     <>
       <Dialog
@@ -181,7 +206,7 @@ export function TransactionWizard({ defaultMonth, onClose, onSaved, editingId }:
           <div className="wiz-rail-list">
             {WIZARD_STEPS.map((s, i) => {
               const isCurrent = i === step
-              const isDone = !isCurrent && i < WIZARD_STEPS.length - 1 && isStepValid(form, i)
+              const isDone = !isCurrent && i < WIZARD_STEPS.length - 1 && isStepValid(form, s.id)
               return (
                 <button
                   key={s.id}
@@ -198,14 +223,7 @@ export function TransactionWizard({ defaultMonth, onClose, onSaved, editingId }:
         </div>
 
         <form id="tx-wizard" ref={stepRef} className="wiz-step" onSubmit={handleSubmit}>
-          {step === 0 && <ValorStep form={form} patch={patch} />}
-          {step === 1 && <PagamentoStep form={form} patch={patch} cards={cards} banks={banks} editMode={editMode} />}
-          {step === 2 && <CategoriaStep form={form} patch={patch} categories={categories} />}
-          {step === 3 && <QuandoStep form={form} patch={patch} editMode={editMode} />}
-          {step === 4 && <OpcionaisStep form={form} patch={patch} />}
-          {step === 5 && (
-            <RevisaoStep form={form} patch={patch} cards={cards} banks={banks} categories={categories} onGoTo={setStep} />
-          )}
+          {renderStep()}
         </form>
       </Dialog>
 

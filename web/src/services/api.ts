@@ -1,4 +1,4 @@
-import type { Bank, Card, Transaction, TransactionSummary, Category, Member, HouseholdInvite, ExpenseGoal } from "@/types"
+import type { Bank, Card, Transaction, Category, Member, HouseholdInvite, ExpenseGoal, Subcategory } from "@/types"
 import { supabase } from "@/lib/supabase"
 
 const LOCAL_DEV = import.meta.env.VITE_LOCAL_DEV === "true"
@@ -135,6 +135,7 @@ export const api = {
       amount: number
       type: string
       category_id?: string
+      subcategory_id?: string
       custom_category_name?: string
       date: string
       transaction_date?: string
@@ -168,11 +169,6 @@ export const api = {
       request<void>(`/api/transactions/${id}/group?scope=${scope}`, {
         method: "DELETE",
       }),
-    summary: (month: string, cardId?: string) => {
-      const params = new URLSearchParams({ month })
-      if (cardId) params.set("card_id", cardId)
-      return request<TransactionSummary>(`/api/transactions/summary?${params}`)
-    },
     setRealized: async (ids: string[], is_realized: boolean) => {
       let updated = 0
       const transactions: Transaction[] = []
@@ -229,6 +225,16 @@ export const api = {
       }),
     delete: (id: string) =>
       request<void>(`/api/categories/${id}`, { method: "DELETE" }),
+  },
+
+  subcategories: {
+    list: (categoryId: string) =>
+      request<Subcategory[]>(`/api/categories/${categoryId}/subcategories`),
+    create: (categoryId: string, name: string) =>
+      request<Subcategory>(`/api/categories/${categoryId}/subcategories`, {
+        method: "POST",
+        body: JSON.stringify({ name }),
+      }),
   },
 
   expenseGoal: {

@@ -5,7 +5,7 @@ import {
   formatCentsToBRL,
   parseBRLToNumber,
 } from "@/lib/transaction-format"
-import type { Card, Transaction, TransactionType } from "@/types"
+import type { Card, Category, Transaction, TransactionType } from "@/types"
 
 export interface WizardForm {
   type: TransactionType
@@ -14,6 +14,7 @@ export interface WizardForm {
   srcKind: "account" | "card"
   cardId: string
   categoryId: string
+  subcategoryId: string
   customCategoryName: string
   categorySearch: string
   competence: string
@@ -31,10 +32,13 @@ export const WIZARD_STEPS = [
   { id: "valor", label: "Valor" },
   { id: "pagamento", label: "Pagamento" },
   { id: "categoria", label: "Categoria" },
+  { id: "subcategoria", label: "Sub-categoria" },
   { id: "quando", label: "Quando" },
   { id: "opcionais", label: "Opcionais" },
   { id: "revisao", label: "Revisão" },
 ] as const
+
+export type WizardStepId = (typeof WIZARD_STEPS)[number]["id"]
 
 function todayISO(): string {
   const t = new Date()
@@ -49,6 +53,7 @@ export function emptyWizardForm(defaultMonth: string): WizardForm {
     srcKind: "card",
     cardId: "",
     categoryId: "",
+    subcategoryId: "",
     customCategoryName: "",
     categorySearch: "",
     competence: defaultMonth,
@@ -72,6 +77,7 @@ export function wizardFormFromTransaction(tx: Transaction, cards: Card[]): Wizar
     srcKind: card?.type === "CREDIT_CARD" ? "card" : "account",
     cardId: tx.card_id,
     categoryId: tx.category_id ?? "",
+    subcategoryId: tx.subcategory_id ?? "",
     customCategoryName: "",
     categorySearch: "",
     competence: tx.date.slice(0, 7),
@@ -90,6 +96,19 @@ export function isOtherCategory(form: WizardForm): boolean {
   return form.categoryId === "__other__"
 }
 
+/** Ao escolher categoria: trocar de categoria invalida a subcategoria escolhida. */
+export function categoryPatch(form: WizardForm, categoryId: string): Partial<WizardForm> {
+  if (categoryId === form.categoryId) return { categoryId }
+  return { categoryId, subcategoryId: "" }
+}
+
+/** Só categorias existentes e diferentes de "Outros" aceitam subcategorias. */
+export function acceptsSubcategory(form: WizardForm, categories: Category[]): boolean {
+  if (!form.categoryId || isOtherCategory(form)) return false
+  const category = categories.find((c) => c.id === form.categoryId)
+  return category !== undefined && !category.is_other
+}
+
 export function missingRequired(form: WizardForm): string[] {
   const missing: string[] = []
   if (parseBRLToNumber(form.amount) <= 0) missing.push("valor")
@@ -99,22 +118,22 @@ export function missingRequired(form: WizardForm): string[] {
   return missing
 }
 
-export function isStepValid(form: WizardForm, step: number): boolean {
-  switch (step) {
-    case 0:
+export function isStepValid(form: WizardForm, stepId: WizardStepId): boolean {
+  switch (stepId) {
+    case "valor":
       return parseBRLToNumber(form.amount) > 0 && form.description.trim() !== ""
-    case 1:
+    case "pagamento":
       return form.cardId !== ""
-    case 2:
+    case "categoria":
       return isOtherCategory(form) ? form.customCategoryName.trim() !== "" : form.categoryId !== ""
-    case 3:
+    case "subcategoria":
+      return true
+    case "quando":
       return !form.isInstallment || (form.installments >= 2 && form.installments <= 48)
-    case 4:
+    case "opcionais":
       return true
-    case 5:
+    case "revisao":
       return missingRequired(form).length === 0
-    default:
-      return true
   }
 }
 
@@ -136,6 +155,7 @@ export interface AddTransactionPayload {
   amount: number
   type: TransactionType
   category_id?: string
+  subcategory_id?: string
   custom_category_name?: string
   date: string
   transaction_date?: string
@@ -152,6 +172,7 @@ export interface UpdateTransactionPayload {
   amount: number
   type: TransactionType
   category_id: string | null
+  subcategory_id: string | null
   custom_category_name?: string
   date?: string
   notes: string | null
@@ -167,6 +188,7 @@ export function buildUpdateTransactionPayload(form: WizardForm, existing: Transa
     amount: parseBRLToNumber(form.amount),
     type: form.type,
     category_id: isOther ? null : (form.categoryId || null),
+    subcategory_id: isOther ? null : (form.subcategoryId || null),
     custom_category_name: isOther ? form.customCategoryName.trim() : undefined,
     // Só envia a competência quando o mês mudou, para não alterar o dia original.
     date: form.competence !== existing.date.slice(0, 7) ? competenceDateFor(form.competence) : undefined,
@@ -188,6 +210,7 @@ export function buildAddTransactionPayload(form: WizardForm): AddTransactionPayl
     amount: parseBRLToNumber(form.amount),
     type: form.type,
     category_id: isOther ? undefined : (form.categoryId || undefined),
+    subcategory_id: isOther ? undefined : (form.subcategoryId || undefined),
     custom_category_name: isOther ? form.customCategoryName.trim() : undefined,
     date: competenceDate,
     transaction_date: form.transactionDate || undefined,
@@ -198,4 +221,21 @@ export function buildAddTransactionPayload(form: WizardForm): AddTransactionPayl
     is_recurring: form.isRecurring || undefined,
     is_bill: form.isBill || undefined,
   }
+}
+
+/** Receita em cartão de crédito = estorno. */
+export function isRefund(form: WizardForm): boolean {
+  return form.type === "INCOME" && form.srcKind === "card"
+}
+
+/** Ao trocar o tipo: na criação sugere conta para Receita sem cartão; nunca zera cartão escolhido. */
+export function typeChangePatch(form: WizardForm, type: TransactionType, editMode: boolean): Partial<WizardForm> {
+  if (editMode) return { type }
+  if (type === "INCOME" && !form.cardId) return { type, srcKind: "account" }
+  return { type }
+}
+
+export function amountKindLabel(form: WizardForm): "DESPESA" | "RECEITA" | "ESTORNO" {
+  if (isRefund(form)) return "ESTORNO"
+  return form.type === "EXPENSE" ? "DESPESA" : "RECEITA"
 }

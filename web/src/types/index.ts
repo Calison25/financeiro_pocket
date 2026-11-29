@@ -35,6 +35,8 @@ export interface Transaction {
   amount: number
   type: TransactionType
   category_id: string | null
+  // Opcional no tipo para manter compatíveis fixtures que não conhecem o campo; a API sempre o retorna.
+  subcategory_id?: string | null
   date: string
   transaction_date: string | null
   is_scheduled: boolean
@@ -50,38 +52,6 @@ export interface Transaction {
   category?: Category
 }
 
-export interface BalanceSummary {
-  income: number
-  expenses: number
-  balance: number
-}
-
-export interface GroupSummary {
-  income_total: number
-  expense_total: number
-  total: number
-  count: number
-}
-
-export interface FinancialSummary {
-  total_income: number
-  realized_expenses: number
-  scheduled_expenses: number
-  total_expenses: number
-  current_balance: number
-  projected_balance: number
-}
-
-export interface TransactionSummary {
-  total_month: number
-  realized: BalanceSummary
-  pending: BalanceSummary
-  recurring: GroupSummary
-  installments: GroupSummary
-  scheduled: GroupSummary
-  financial_summary: FinancialSummary
-}
-
 export interface Category {
   id: string
   name: string
@@ -91,6 +61,13 @@ export interface Category {
   is_other: boolean
   user_id: string | null
   household_id: string | null
+}
+
+export interface Subcategory {
+  id: string
+  category_id: string
+  name: string
+  created_at: string
 }
 
 export interface DashboardSummary {

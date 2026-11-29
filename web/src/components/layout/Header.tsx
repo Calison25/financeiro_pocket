@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom"
 import { Icon } from "@/components/ui/Icon"
 import { MoneyValue } from "@/components/ui/MoneyValue"
 import { useFinanceStore } from "@/stores/finance-store"
+import { cardBillForMonth } from "@/lib/card-bill"
 import { useAuthStore } from "@/stores/auth-store"
 import { useThemeStore } from "@/stores/theme-store"
 
@@ -59,17 +60,11 @@ export function Header() {
     const year = refMonth.getFullYear()
     const month = refMonth.getMonth()
     const selectedMonth = `${year}-${String(month + 1).padStart(2, "0")}`
-    const monthStart = `${selectedMonth}-01`
-    const monthEnd = new Date(year, month + 1, 0).toISOString().slice(0, 10)
-
     const creditCards = cards.filter(
       (c) => c.type === "CREDIT_CARD" && c.due_day && isDueWithin5Days(c.due_day)
     )
     for (const card of creditCards) {
-      const cardTxs = transactions.filter(
-        (t) => t.card_id === card.id && t.type === "EXPENSE" && t.date >= monthStart && t.date <= monthEnd
-      )
-      const total = cardTxs.reduce((acc, t) => acc + t.amount, 0)
+      const total = cardBillForMonth(transactions, card.id, selectedMonth).total
       if (total <= 0) continue
       const bank = banks.find((b) => b.id === card.bank_id)
       const dueDay = card.due_day!

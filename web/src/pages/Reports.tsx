@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useState, type ReactNode } from "react"
 import {
   PieChart,
   Pie,
@@ -15,10 +15,27 @@ import {
 } from "recharts"
 import { Icon } from "@/components/ui/Icon"
 import { MoneyValue } from "@/components/ui/MoneyValue"
-import { FinancialSummaryCards } from "@/components/ui/FinancialSummaryCards"
+import { CategoryBreakdown } from "@/components/reports/CategoryBreakdown"
 import { useFinanceStore } from "@/stores/finance-store"
-
-type PeriodMode = "month" | "quarter" | "semester" | "year" | "custom"
+import { summarizePeriod, transactionsInMonths, type MonthSummary } from "@/lib/month-summary"
+import {
+  evolutionMonths,
+  expensesByCategory as buildExpensesByCategory,
+  expensesBySubcategory,
+  incomeBySource as buildIncomeBySource,
+  monthlyEvolution as buildMonthlyEvolution,
+  reportInsights,
+  topExpenses as buildTopExpenses,
+} from "@/lib/report-aggregates"
+import { shiftCompetence } from "@/lib/transaction-format"
+import {
+  defaultReferenceMonth,
+  missingMonths,
+  periodLabel,
+  periodMonths,
+  shiftPeriod,
+  type PeriodMode,
+} from "@/lib/report-period"
 
 const PERIOD_LABELS: Record<PeriodMode, string> = {
   month: "Mes",
@@ -27,6 +44,10 @@ const PERIOD_LABELS: Record<PeriodMode, string> = {
   year: "Ano",
   custom: "Personalizado",
 }
+
+const INSTALLMENT_RE = /\(\d+\/\d+\)$/
+const INSTALLMENT_MONTHS_BEFORE = 3
+const INSTALLMENT_SPAN = 12
 
 const MONTH_NAMES = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"]
 
@@ -89,237 +110,115 @@ function CustomTooltip({ active, payload, label }: { active?: boolean; payload?:
 }
 
 export function Reports() {
-  const { transactions, categories, cards, banks, transactionSummary, fetchTransactionSummary, valuesVisible, toggleValuesVisible, ensureMonths } = useFinanceStore()
+  const { transactions, categories, cards, banks, valuesVisible, toggleValuesVisible, ensureMonths, loadedMonths } = useFinanceStore()
   const [periodMode, setPeriodMode] = useState<PeriodMode>("month")
-  const [customFrom, setCustomFrom] = useState(() => {
-    const next = new Date()
-    next.setMonth(next.getMonth() + 1)
-    return `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, "0")}`
-  })
-  const [customTo, setCustomTo] = useState(() => {
-    const next = new Date()
-    next.setMonth(next.getMonth() + 1)
-    return `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, "0")}`
-  })
+  const [refMonth, setRefMonth] = useState(() => defaultReferenceMonth(new Date()))
+  const [customFrom, setCustomFrom] = useState(refMonth)
+  const [customTo, setCustomTo] = useState(refMonth)
+  const [expandedCategory, setExpandedCategory] = useState<string | null>(null)
+  const [failedMonthsKey, setFailedMonthsKey] = useState<string | null>(null)
+
+  const months = useMemo(
+    () => periodMonths(periodMode, refMonth, { from: customFrom, to: customTo }),
+    [periodMode, refMonth, customFrom, customTo],
+  )
+
+  const installmentMonths = useMemo(
+    () => Array.from({ length: INSTALLMENT_SPAN }, (_, i) => shiftCompetence(refMonth, i - INSTALLMENT_MONTHS_BEFORE)),
+    [refMonth],
+  )
+  const chartMonths = useMemo(() => evolutionMonths(periodMode, months), [periodMode, months])
+  const requestedMonths = useMemo(
+    () => [...new Set([...months, ...chartMonths, ...installmentMonths])].sort(),
+    [months, chartMonths, installmentMonths],
+  )
+  const requestedKey = requestedMonths.join(",")
 
   useEffect(() => {
-    if (periodMode === "month") {
-      const now = new Date()
-      const refMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1)
-      const month = `${refMonth.getFullYear()}-${String(refMonth.getMonth() + 1).padStart(2, "0")}`
-      fetchTransactionSummary(month)
-    }
-  }, [periodMode, transactions.length, fetchTransactionSummary])
-
-  useEffect(() => {
-    const now = new Date()
-    const months: string[] = []
-    for (let i = -5; i <= 8; i++) {
-      const d = new Date(now.getFullYear(), now.getMonth() + i, 1)
-      months.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`)
-    }
-    ensureMonths(months)
-  }, [ensureMonths])
-
-  useEffect(() => {
-    if (periodMode === "custom") {
-      const [fy, fm] = customFrom.split("-").map(Number)
-      const [ty, tm] = customTo.split("-").map(Number)
-      const months: string[] = []
-      const startIdx = fy * 12 + (fm - 1)
-      const endIdx = ty * 12 + (tm - 1)
-      for (let i = startIdx; i <= endIdx; i++) {
-        const y = Math.floor(i / 12)
-        const m = (i % 12) + 1
-        months.push(`${y}-${String(m).padStart(2, "0")}`)
-      }
-      ensureMonths(months)
-    }
-  }, [periodMode, customFrom, customTo, ensureMonths])
-
-  const { startDate, endDate } = useMemo(() => {
-    if (periodMode === "custom") {
-      const [fy, fm] = customFrom.split("-").map(Number)
-      const [ty, tm] = customTo.split("-").map(Number)
-      const start = new Date(fy, fm - 1, 1)
-      const end = new Date(ty, tm, 0)
-      return {
-        startDate: start.toISOString().slice(0, 10),
-        endDate: end.toISOString().slice(0, 10),
+    let cancelled = false
+    async function loadRequestedMonths() {
+      try {
+        await ensureMonths(requestedKey.split(","))
+      } catch {
+        if (!cancelled) setFailedMonthsKey(requestedKey)
       }
     }
-
-    const now = new Date()
-    const refMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1)
-    let start: Date
-    const end = new Date(refMonth.getFullYear(), refMonth.getMonth() + 1, 0)
-
-    switch (periodMode) {
-      case "month":
-        start = new Date(refMonth.getFullYear(), refMonth.getMonth(), 1)
-        break
-      case "quarter": {
-        const quarterStart = Math.floor(now.getMonth() / 3) * 3
-        start = new Date(now.getFullYear(), quarterStart, 1)
-        break
-      }
-      case "semester": {
-        const semesterStart = now.getMonth() < 6 ? 0 : 6
-        start = new Date(now.getFullYear(), semesterStart, 1)
-        break
-      }
-      case "year":
-        start = new Date(now.getFullYear(), 0, 1)
-        break
+    loadRequestedMonths()
+    return () => {
+      cancelled = true
     }
+  }, [requestedKey, ensureMonths])
 
-    return {
-      startDate: start.toISOString().slice(0, 10),
-      endDate: end.toISOString().slice(0, 10),
-    }
-  }, [periodMode, customFrom, customTo])
+  const isLoaded = missingMonths(months, loadedMonths).length === 0
+  const chartsReady = isLoaded && missingMonths(chartMonths, loadedMonths).length === 0
+  const installmentsReady = missingMonths(installmentMonths, loadedMonths).length === 0
+  const loadFailed = failedMonthsKey === requestedKey && !(chartsReady && installmentsReady)
+
+  const summary = useMemo<MonthSummary | null>(
+    () => (isLoaded ? summarizePeriod(transactions, months) : null),
+    [isLoaded, transactions, months],
+  )
 
   const filteredTransactions = useMemo(
-    () => transactions.filter((t) => t.date >= startDate && t.date <= endDate),
-    [transactions, startDate, endDate],
+    () => transactionsInMonths(transactions, months),
+    [transactions, months],
   )
 
-  const totalIncome = useMemo(
+  function navigatePeriod(direction: 1 | -1) {
+    if (periodMode === "custom") return
+    setRefMonth((current) => shiftPeriod(periodMode, current, direction))
+  }
+
+  const expensesByCategory = useMemo(
+    () => buildExpensesByCategory(filteredTransactions, categories),
+    [filteredTransactions, categories],
+  )
+  const incomeBySource = useMemo(
+    () => buildIncomeBySource(filteredTransactions, categories),
+    [filteredTransactions, categories],
+  )
+  const monthlyEvolution = useMemo(
+    () => buildMonthlyEvolution(transactions, chartMonths),
+    [transactions, chartMonths],
+  )
+  const topExpenses = useMemo(() => buildTopExpenses(filteredTransactions), [filteredTransactions])
+  const maxExpense = Number(topExpenses[0]?.amount ?? 1)
+
+  const insights = useMemo(
+    () => (summary ? reportInsights(summary, expensesByCategory, filteredTransactions) : null),
+    [summary, expensesByCategory, filteredTransactions],
+  )
+
+  const installmentTxs = useMemo(
     () =>
-      filteredTransactions
-        .filter((t) => t.type === "INCOME" && t.is_realized)
-        .reduce((acc, t) => acc + t.amount, 0),
-    [filteredTransactions],
+      transactions.filter(
+        (t) => t.type === "EXPENSE" && (t.classification === "installment" || INSTALLMENT_RE.test(t.description)),
+      ),
+    [transactions],
   )
 
-  const totalExpenses = useMemo(
+  const installmentEvolution = useMemo(
     () =>
-      filteredTransactions
-        .filter((t) => t.type === "EXPENSE" && t.is_realized)
-        .reduce((acc, t) => acc + t.amount, 0),
-    [filteredTransactions],
+      installmentMonths.map((month, i) => ({
+        name: MONTH_NAMES[Number(month.slice(5, 7)) - 1],
+        fullLabel: `${MONTH_NAMES[Number(month.slice(5, 7)) - 1]}/${month.slice(2, 4)}`,
+        amount: installmentTxs.filter((t) => t.date.startsWith(month)).reduce((a, t) => a + Number(t.amount), 0),
+        isFuture: i > INSTALLMENT_MONTHS_BEFORE,
+      })),
+    [installmentMonths, installmentTxs],
   )
 
-  const periodBalance = totalIncome - totalExpenses
-
-  const expensesByCategory = useMemo(() => {
-    const map = new Map<string, number>()
-    filteredTransactions
-      .filter((t) => t.type === "EXPENSE" && t.is_realized)
-      .forEach((t) => {
-        const key = t.category_id ?? "__none__"
-        map.set(key, (map.get(key) ?? 0) + t.amount)
-      })
-
-    return Array.from(map.entries())
-      .map(([catId, amount]) => {
-        const cat = categories.find((c) => c.id === catId)
-        return {
-          name: cat?.name ?? "Outros",
-          value: amount,
-          color: cat?.color ?? "#6B7280",
-        }
-      })
-      .sort((a, b) => b.value - a.value)
-  }, [filteredTransactions, categories])
-
-  const incomeBySource = useMemo(() => {
-    const map = new Map<string, number>()
-    filteredTransactions
-      .filter((t) => t.type === "INCOME" && t.is_realized)
-      .forEach((t) => {
-        const cat = categories.find((c) => c.id === t.category_id)
-        const label = cat?.name ?? t.description
-        map.set(label, (map.get(label) ?? 0) + t.amount)
-      })
-
-    return Array.from(map.entries())
-      .map(([name, value]) => ({ name, value }))
-      .sort((a, b) => b.value - a.value)
-      .slice(0, 8)
-  }, [filteredTransactions, categories])
-
-  const monthlyEvolution = useMemo(() => {
-    const now = new Date()
-    const months: Array<{ name: string; income: number; expenses: number }> = []
-
-    for (let i = 5; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1)
-      const mStart = d.toISOString().slice(0, 10)
-      const mEnd = new Date(d.getFullYear(), d.getMonth() + 1, 0).toISOString().slice(0, 10)
-
-      const monthTxs = transactions.filter((t) => t.date >= mStart && t.date <= mEnd && t.is_realized)
-
-      months.push({
-        name: MONTH_NAMES[d.getMonth()],
-        income: monthTxs.filter((t) => t.type === "INCOME").reduce((a, t) => a + t.amount, 0),
-        expenses: monthTxs.filter((t) => t.type === "EXPENSE").reduce((a, t) => a + t.amount, 0),
-      })
-    }
-
-    return months
-  }, [transactions])
-
-  const installmentEvolution = useMemo(() => {
-    const INSTALLMENT_RE = /\(\d+\/\d+\)$/
-    const installmentTxs = transactions.filter(
-      (t) => t.type === "EXPENSE" && (t.classification === "installment" || INSTALLMENT_RE.test(t.description)),
-    )
-
-    if (installmentTxs.length === 0) return []
-
-    const now = new Date()
-    const months: Array<{ name: string; fullLabel: string; amount: number; isFuture: boolean }> = []
-
-    for (let i = -3; i <= 8; i++) {
-      const d = new Date(now.getFullYear(), now.getMonth() + i, 1)
-      const mStart = d.toISOString().slice(0, 10)
-      const mEnd = new Date(d.getFullYear(), d.getMonth() + 1, 0).toISOString().slice(0, 10)
-
-      const monthAmount = installmentTxs
-        .filter((t) => t.date >= mStart && t.date <= mEnd)
-        .reduce((a, t) => a + t.amount, 0)
-
-      months.push({
-        name: MONTH_NAMES[d.getMonth()],
-        fullLabel: `${MONTH_NAMES[d.getMonth()]}/${d.getFullYear().toString().slice(2)}`,
-        amount: monthAmount,
-        isFuture: i > 0,
-      })
-    }
-
-    return months
-  }, [transactions])
-
-  const topExpenses = useMemo(
-    () =>
-      [...filteredTransactions]
-        .filter((t) => t.type === "EXPENSE" && t.is_realized)
-        .sort((a, b) => b.amount - a.amount)
-        .slice(0, 5),
-    [filteredTransactions],
-  )
-
-  const maxExpense = topExpenses[0]?.amount ?? 1
-
-  const insights = useMemo(() => {
-    const savingsRate = totalIncome > 0 ? ((totalIncome - totalExpenses) / totalIncome) * 100 : 0
-
-    const topCategory = expensesByCategory[0]
-    const topCategoryPct = totalExpenses > 0 && topCategory ? ((topCategory.value / totalExpenses) * 100).toFixed(0) : "0"
-
-    const recurringExpenses = filteredTransactions.filter(
-      (t) => t.type === "EXPENSE" && t.is_realized && t.is_recurring,
-    )
-    const recurringTotal = recurringExpenses.reduce((a, t) => a + t.amount, 0)
-    const recurringPct = totalExpenses > 0 ? ((recurringTotal / totalExpenses) * 100).toFixed(0) : "0"
-
-    const pendingTotal = filteredTransactions
-      .filter((t) => !t.is_realized)
-      .reduce((a, t) => a + t.amount, 0)
-
-    return { savingsRate, topCategory, topCategoryPct, recurringPct, pendingTotal }
-  }, [totalIncome, totalExpenses, expensesByCategory, filteredTransactions])
+  const installmentStats = useMemo(() => {
+    const monthOf = (t: { date: string }) => t.date.slice(0, 7)
+    const thisMonthTotal = installmentTxs
+      .filter((t) => t.date.startsWith(refMonth))
+      .reduce((a, t) => a + Number(t.amount), 0)
+    const futureTotal = installmentTxs.filter((t) => monthOf(t) > refMonth).reduce((a, t) => a + Number(t.amount), 0)
+    const activeCount = new Set(
+      installmentTxs.filter((t) => monthOf(t) >= refMonth).map((t) => t.description.replace(/\s*\(\d+\/\d+\)$/, "")),
+    ).size
+    return { thisMonthTotal, futureTotal, activeCount }
+  }, [installmentTxs, refMonth])
 
   function getSavingsColor(rate: number) {
     if (rate >= 20) return "text-income"
@@ -383,6 +282,17 @@ export function Reports() {
               </button>
             ))}
           </div>
+          {periodMode !== "custom" && (
+            <div className="month-nav">
+              <button type="button" onClick={() => navigatePeriod(-1)} title="Período anterior">
+                <Icon name="chevron_left" className="text-[14px]" />
+              </button>
+              <span className="month-label">{periodLabel(periodMode, months)}</span>
+              <button type="button" onClick={() => navigatePeriod(1)} title="Próximo período">
+                <Icon name="chevron_right" className="text-[14px]" />
+              </button>
+            </div>
+          )}
           {periodMode === "custom" && (
             <div className="flex items-center gap-2">
               <input
@@ -403,7 +313,15 @@ export function Reports() {
         </div>
       </div>
 
-      {!hasData ? (
+      <PeriodSummaryCards summary={summary} loadFailed={loadFailed} />
+
+      {loadFailed ? null : !chartsReady || !summary || !insights ? (
+        <div className="space-y-4" aria-busy="true">
+          {[0, 1].map((i) => (
+            <div key={i} className="animate-pulse rounded-xl" style={{ height: 240, background: "var(--hairline)" }} />
+          ))}
+        </div>
+      ) : !hasData ? (
         <div className="bg-surface-container-low rounded-xl p-10 ghost-border text-center">
           <div className="w-16 h-16 rounded-full bg-primary-container/20 flex items-center justify-center mx-auto mb-4">
             <Icon name="bar_chart" className="text-3xl text-primary" />
@@ -415,47 +333,6 @@ export function Reports() {
         </div>
       ) : (
         <>
-          {/* Resumo Financeiro */}
-          {transactionSummary?.financial_summary ? (
-            <FinancialSummaryCards summary={transactionSummary.financial_summary} />
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div className="bg-surface-container-high rounded-xl p-5 ghost-border">
-                <div className="flex items-center gap-3 mb-3">
-                  <div className="w-10 h-10 rounded-full bg-income-container/20 flex items-center justify-center">
-                    <Icon name="trending_up" className="text-income" />
-                  </div>
-                  <p className="text-sm text-on-surface-variant">Receitas</p>
-                </div>
-                <p className="text-2xl font-headline font-bold text-income">
-                  <MoneyValue value={totalIncome} />
-                </p>
-              </div>
-              <div className="bg-surface-container-high rounded-xl p-5 ghost-border">
-                <div className="flex items-center gap-3 mb-3">
-                  <div className="w-10 h-10 rounded-full bg-error-container/20 flex items-center justify-center">
-                    <Icon name="trending_down" className="text-error" />
-                  </div>
-                  <p className="text-sm text-on-surface-variant">Despesas</p>
-                </div>
-                <p className="text-2xl font-headline font-bold text-error">
-                  <MoneyValue value={totalExpenses} />
-                </p>
-              </div>
-              <div className="bg-surface-container-high rounded-xl p-5 ghost-border">
-                <div className="flex items-center gap-3 mb-3">
-                  <div className="w-10 h-10 rounded-full bg-primary-container/20 flex items-center justify-center">
-                    <Icon name="account_balance_wallet" className="text-primary" />
-                  </div>
-                  <p className="text-sm text-on-surface-variant">Saldo do Periodo</p>
-                </div>
-                <p className={`text-2xl font-headline font-bold ${periodBalance >= 0 ? "text-income" : "text-error"}`}>
-                  <MoneyValue value={periodBalance} />
-                </p>
-              </div>
-            </div>
-          )}
-
           {/* Donut + Income Sources */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
             {/* Expenses by Category - Donut */}
@@ -489,15 +366,31 @@ export function Reports() {
                   </div>
                   <div className="flex-1 space-y-3 w-full">
                     {expensesByCategory.map((cat) => {
-                      const pct = totalExpenses > 0 ? ((cat.value / totalExpenses) * 100).toFixed(1) : "0"
+                      const pct = summary.despesasTotal > 0 ? ((cat.value / summary.despesasTotal) * 100).toFixed(1) : "0"
+                      const rowKey = cat.categoryId ?? cat.name
+                      const expanded = expandedCategory === rowKey
                       return (
-                        <div key={cat.name} className="flex items-center gap-3">
-                          <div className="w-3 h-3 rounded-full flex-shrink-0" style={{ backgroundColor: cat.color }} />
-                          <span className="text-sm flex-1 truncate">{cat.name}</span>
-                          <span className="text-xs text-on-surface-variant">{pct}%</span>
-                          <span className="text-sm font-bold text-error w-28 text-right">
-                            <MoneyValue value={cat.value} />
-                          </span>
+                        <div key={cat.name}>
+                          <button
+                            type="button"
+                            aria-expanded={expanded}
+                            onClick={() => setExpandedCategory(expanded ? null : rowKey)}
+                            className="flex w-full min-h-11 items-center gap-2 rounded-lg text-left hover:bg-surface-container-high/50"
+                          >
+                            <Icon name={expanded ? "expand_less" : "expand_more"} className="text-base text-on-surface-variant flex-shrink-0" />
+                            <div className="w-3 h-3 rounded-full flex-shrink-0" style={{ backgroundColor: cat.color }} />
+                            <span className="text-sm flex-1 min-w-0 truncate">{cat.name}</span>
+                            <span className="text-xs text-on-surface-variant">{pct}%</span>
+                            <span className="text-sm font-bold text-error text-right shrink-0 sm:w-28">
+                              <MoneyValue value={cat.value} />
+                            </span>
+                          </button>
+                          {expanded && (
+                            <CategoryBreakdown
+                              slice={cat}
+                              subcategories={expensesBySubcategory(filteredTransactions, categories, cat)}
+                            />
+                          )}
                         </div>
                       )
                     })}
@@ -518,7 +411,7 @@ export function Reports() {
                   {incomeBySource.map((source) => {
                     const maxIncome = incomeBySource[0]?.value ?? 1
                     const pct = (source.value / maxIncome) * 100
-                    const pctOfTotal = totalIncome > 0 ? ((source.value / totalIncome) * 100).toFixed(0) : "0"
+                    const pctOfTotal = summary.receita > 0 ? ((source.value / summary.receita) * 100).toFixed(0) : "0"
                     return (
                       <div key={source.name} className="space-y-1.5">
                         <div className="flex items-center justify-between">
@@ -545,7 +438,7 @@ export function Reports() {
           {/* Monthly Evolution */}
           <div className="bg-surface-container-low rounded-xl p-4 sm:p-6 ghost-border">
             <h3 className="font-headline font-bold text-lg mb-1">Evolucao Mensal</h3>
-            <p className="text-xs text-on-surface-variant mb-6">Receitas vs despesas nos ultimos 6 meses</p>
+            <p className="text-xs text-on-surface-variant mb-6">Receitas vs despesas por mes</p>
 
             <div className="w-full -ml-2 sm:ml-0">
               <ResponsiveContainer width="100%" height={320}>
@@ -582,7 +475,7 @@ export function Reports() {
           </div>
 
           {/* Installment Evolution */}
-          {installmentEvolution.length > 0 && installmentEvolution.some((m) => m.amount > 0) && (
+          {installmentsReady && installmentEvolution.some((m) => m.amount > 0) && (
             <div className="bg-surface-container-low rounded-xl p-4 sm:p-6 ghost-border">
               <div className="flex items-center gap-3 mb-1">
                 <div className="w-8 h-8 rounded-full bg-secondary-container/20 flex items-center justify-center">
@@ -620,48 +513,24 @@ export function Reports() {
               </div>
 
               {/* Summary cards below chart */}
-              {(() => {
-                const now = new Date()
-                const refMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1)
-                const INSTALLMENT_RE = /\(\d+\/\d+\)$/
-                const installmentTxs = transactions.filter(
-                  (t) => t.type === "EXPENSE" && (t.classification === "installment" || INSTALLMENT_RE.test(t.description)),
-                )
-                const refMonthStart = new Date(refMonth.getFullYear(), refMonth.getMonth(), 1).toISOString().slice(0, 10)
-                const refMonthEnd = new Date(refMonth.getFullYear(), refMonth.getMonth() + 1, 0).toISOString().slice(0, 10)
-                const thisMonthTotal = installmentTxs
-                  .filter((t) => t.date >= refMonthStart && t.date <= refMonthEnd)
-                  .reduce((a, t) => a + t.amount, 0)
-                const futureTotal = installmentTxs
-                  .filter((t) => t.date > refMonthEnd)
-                  .reduce((a, t) => a + t.amount, 0)
-                const activeCount = new Set(
-                  installmentTxs
-                    .filter((t) => t.date >= refMonthStart)
-                    .map((t) => t.description.replace(/\s*\(\d+\/\d+\)$/, "")),
-                ).size
-
-                return (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-5">
-                    <div className="bg-surface-container-high rounded-xl p-4 ghost-border text-center">
-                      <p className="text-[10px] uppercase tracking-wider text-on-surface-variant mb-1">Este mes</p>
-                      <p className="text-lg font-headline font-bold text-secondary">
-                        <MoneyValue value={thisMonthTotal} />
-                      </p>
-                    </div>
-                    <div className="bg-surface-container-high rounded-xl p-4 ghost-border text-center">
-                      <p className="text-[10px] uppercase tracking-wider text-on-surface-variant mb-1">Restante futuro</p>
-                      <p className="text-lg font-headline font-bold text-on-surface">
-                        <MoneyValue value={futureTotal} />
-                      </p>
-                    </div>
-                    <div className="bg-surface-container-high rounded-xl p-4 ghost-border text-center">
-                      <p className="text-[10px] uppercase tracking-wider text-on-surface-variant mb-1">Compras ativas</p>
-                      <p className="text-lg font-headline font-bold text-on-surface">{activeCount}</p>
-                    </div>
-                  </div>
-                )
-              })()}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-5">
+                <div className="bg-surface-container-high rounded-xl p-4 ghost-border text-center">
+                  <p className="text-[10px] uppercase tracking-wider text-on-surface-variant mb-1">Este mes</p>
+                  <p className="text-lg font-headline font-bold text-secondary">
+                    <MoneyValue value={installmentStats.thisMonthTotal} />
+                  </p>
+                </div>
+                <div className="bg-surface-container-high rounded-xl p-4 ghost-border text-center">
+                  <p className="text-[10px] uppercase tracking-wider text-on-surface-variant mb-1">Restante futuro</p>
+                  <p className="text-lg font-headline font-bold text-on-surface">
+                    <MoneyValue value={installmentStats.futureTotal} />
+                  </p>
+                </div>
+                <div className="bg-surface-container-high rounded-xl p-4 ghost-border text-center">
+                  <p className="text-[10px] uppercase tracking-wider text-on-surface-variant mb-1">Compras ativas</p>
+                  <p className="text-lg font-headline font-bold text-on-surface">{installmentStats.activeCount}</p>
+                </div>
+              </div>
             </div>
           )}
 
@@ -677,7 +546,7 @@ export function Reports() {
               ) : (
                 <div className="space-y-4">
                   {topExpenses.map((tx, idx) => {
-                    const pct = (tx.amount / maxExpense) * 100
+                    const pct = (Number(tx.amount) / maxExpense) * 100
                     return (
                       <div key={tx.id} className="space-y-1">
                         <div className="flex items-center justify-between">
@@ -686,7 +555,7 @@ export function Reports() {
                             <span className="text-sm font-medium truncate">{tx.description}</span>
                           </div>
                           <span className="text-sm font-bold text-error ml-3">
-                            <MoneyValue value={tx.amount} />
+                            <MoneyValue value={Number(tx.amount)} />
                           </span>
                         </div>
                         <div className="flex items-center gap-2">
@@ -742,7 +611,7 @@ export function Reports() {
                       <p className="text-sm font-bold">Maior Categoria</p>
                       <p className="text-xs text-on-surface-variant">
                         Voce gastou{" "}
-                        <span className="font-bold text-error">{insights.topCategoryPct}%</span> em{" "}
+                        <span className="font-bold text-error">{insights.topCategoryPct.toFixed(0)}%</span> em{" "}
                         <span className="font-bold">{insights.topCategory.name}</span>
                       </p>
                     </div>
@@ -757,7 +626,7 @@ export function Reports() {
                   <div className="flex-1">
                     <p className="text-sm font-bold">Gastos Fixos</p>
                     <p className="text-xs text-on-surface-variant">
-                      <span className="font-bold">{insights.recurringPct}%</span> dos gastos sao recorrentes
+                      <span className="font-bold">{insights.recurringPct.toFixed(0)}%</span> dos gastos sao recorrentes
                     </p>
                   </div>
                 </div>
@@ -785,6 +654,84 @@ export function Reports() {
           </div>
         </>
       )}
+    </div>
+  )
+}
+
+function PeriodSummaryCards({ summary, loadFailed }: { summary: MonthSummary | null; loadFailed: boolean }) {
+  if (loadFailed) {
+    return (
+      <div className="kpi" role="alert" style={{ marginBottom: 16 }}>
+        <div className="kpi-meta">Não foi possível carregar os lançamentos do período.</div>
+      </div>
+    )
+  }
+
+  if (!summary) {
+    return (
+      <div className="kpi-grid" style={{ marginBottom: 16 }} aria-busy="true">
+        {["Receita", "Despesas", "Saldo Atual", "Saldo Futuro"].map((label) => (
+          <div key={label} className="kpi">
+            <div className="kpi-label">{label}</div>
+            <div className="animate-pulse rounded" style={{ height: 28, background: "var(--hairline)" }} />
+          </div>
+        ))}
+      </div>
+    )
+  }
+
+  return (
+    <div className="kpi-grid" style={{ marginBottom: 16 }}>
+      <SummaryKpi label="Receita" icon="trending_up" value={summary.receita} />
+      <SummaryKpi
+        label="Despesas"
+        icon="trending_down"
+        value={summary.despesasTotal}
+        variant="negative"
+        meta={
+          summary.despesasPrevistas > 0 ? (
+            <>
+              Previstas:{" "}
+              <span className="num" style={{ color: "var(--negative)" }}>
+                <MoneyValue value={summary.despesasPrevistas} />
+              </span>
+            </>
+          ) : undefined
+        }
+      />
+      <SummaryKpi label="Saldo Atual" icon="account_balance" value={summary.saldoAtual} variant={signVariant(summary.saldoAtual)} />
+      <SummaryKpi label="Saldo Futuro" icon="account_balance" value={summary.saldoFuturo} variant={signVariant(summary.saldoFuturo)} />
+    </div>
+  )
+}
+
+function signVariant(value: number): "positive" | "negative" {
+  return value >= 0 ? "positive" : "negative"
+}
+
+function SummaryKpi({
+  label,
+  icon,
+  value,
+  variant = "positive",
+  meta,
+}: {
+  label: string
+  icon: string
+  value: number
+  variant?: "positive" | "negative"
+  meta?: ReactNode
+}) {
+  return (
+    <div className="kpi">
+      <div className="kpi-label">
+        <Icon name={icon} className="text-[12px]" />
+        {label}
+      </div>
+      <div className={`kpi-value ${variant}`}>
+        <MoneyValue value={value} />
+      </div>
+      {meta && <div className="kpi-meta">{meta}</div>}
     </div>
   )
 }

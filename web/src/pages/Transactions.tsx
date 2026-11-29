@@ -1,4 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from "react"
+import { isCardRefund } from "@/lib/card-refund"
+import { useSubcategoryNames } from "@/hooks/useSubcategories"
 import { useSearchParams } from "react-router-dom"
 import { Icon } from "@/components/ui/Icon"
 import { MoneyValue } from "@/components/ui/MoneyValue"
@@ -156,6 +158,7 @@ export function Transactions() {
   )
 
   const summary = useMemo(() => summarize(baseFiltered), [baseFiltered])
+  const subcategoryNames = useSubcategoryNames(baseFiltered)
 
   const grouped = useMemo(() => {
     const acc: Record<string, typeof sorted> = {}
@@ -425,6 +428,8 @@ export function Transactions() {
                       tx={tx}
                       category={categoryOf(tx.category_id)}
                       source={sourceOf(tx.card_id)}
+                      subcategoryName={tx.subcategory_id ? subcategoryNames.get(tx.subcategory_id) : undefined}
+                      isRefund={isCardRefund(tx, cards)}
                       selectMode={selection.selectMode}
                       selected={selection.selectedIds.has(tx.id)}
                       isMobile={isMobile}

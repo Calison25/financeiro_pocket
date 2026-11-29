@@ -2,6 +2,7 @@ import type { MouseEvent } from "react"
 import { Icon } from "@/components/ui/Icon"
 import { MoneyValue } from "@/components/ui/MoneyValue"
 import { categoryIconFor } from "@/lib/transaction-format"
+import { categoryLabel } from "@/lib/subcategory-label"
 import type { Category, Transaction } from "@/types"
 
 interface Props {
@@ -9,6 +10,9 @@ interface Props {
   category: Category | null
   /** Banco + cartão/conta de origem. */
   source: string
+  subcategoryName?: string
+  /** Receita em cartão de crédito. */
+  isRefund?: boolean
   selectMode: boolean
   selected: boolean
   isMobile: boolean
@@ -26,6 +30,8 @@ export function TransactionRow({
   tx,
   category,
   source,
+  subcategoryName,
+  isRefund,
   selectMode,
   selected,
   isMobile,
@@ -73,9 +79,15 @@ export function TransactionRow({
           {scheduled && <Icon name="schedule" className="text-[10px]" style={{ marginLeft: 4, color: "var(--warning)" }} />}
         </div>
         <div className="tx-sub">
-          <span>{category?.name ?? "Outros"}</span>
+          <span>{categoryLabel(category?.name ?? "Outros", subcategoryName)}</span>
           <span className="dot" />
           <span>{source}</span>
+          {isRefund && (
+            <>
+              <span className="dot" />
+              <span>estorno</span>
+            </>
+          )}
           {scheduled && (
             <>
               <span className="dot" />
