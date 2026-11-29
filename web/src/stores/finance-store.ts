@@ -24,7 +24,7 @@ interface FinanceState {
   deleteCard: (id: string) => void
   addCategory: (name: string) => string
   addTransaction: (data: { card_id: string; description: string; amount: number; type: TransactionType; category_id?: string; subcategory_id?: string; custom_category_name?: string; date: string; transaction_date?: string; is_scheduled?: boolean; scheduled_date?: string; is_recurring?: boolean; notes?: string; installments?: number; is_bill?: boolean }) => Promise<void>
-  updateTransaction: (id: string, data: { description?: string; amount?: number; type?: TransactionType; category_id?: string | null; subcategory_id?: string | null; custom_category_name?: string; date?: string; notes?: string | null; is_recurring?: boolean; is_bill?: boolean; transaction_date?: string | null }) => Promise<void>
+  updateTransaction: (id: string, data: { card_id?: string; description?: string; amount?: number; type?: TransactionType; category_id?: string | null; subcategory_id?: string | null; custom_category_name?: string; date?: string; notes?: string | null; is_recurring?: boolean; is_bill?: boolean; transaction_date?: string | null }) => Promise<void>
   updateTransactionGroup: (id: string, data: Record<string, unknown>, scope: "future" | "all") => Promise<void>
   deleteTransaction: (id: string) => Promise<void>
   deleteTransactionGroup: (id: string, scope: "all" | "future") => Promise<void>

@@ -158,7 +158,7 @@ export function TransactionWizard({ defaultMonth, onClose, onSaved, editingId }:
       case "valor":
         return <ValorStep form={form} patch={patch} editMode={editMode} />
       case "pagamento":
-        return <PagamentoStep form={form} patch={patch} cards={cards} banks={banks} editMode={editMode} />
+        return <PagamentoStep form={form} patch={patch} cards={cards} banks={banks} />
       case "categoria":
         return <CategoriaStep form={form} patch={patch} categories={categories} />
       case "subcategoria":

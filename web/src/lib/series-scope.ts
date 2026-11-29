@@ -20,6 +20,7 @@ function stripInstallmentSuffix(description: string): string {
  * objeto com esse formato serve, incluindo o payload real do wizard.
  */
 export interface SeriesEditPayload {
+  card_id?: string
   description: string
   amount: number
   type: TransactionType
@@ -47,8 +48,8 @@ export function seriesKindOf(t: Transaction): SeriesKind | null {
 }
 
 // Compara os campos que fazem sentido propagar para o resto de uma série
-// (descrição base, valor, tipo, categoria, subcategoria, notas, se é conta e a data do
-// evento). Ignora date/is_scheduled/scheduled_date/is_realized: esses são
+// (meio de pagamento, descrição base, valor, tipo, categoria, subcategoria, notas, se é
+// conta e a data do evento). Ignora date/is_scheduled/scheduled_date/is_realized: esses são
 // específicos da ocorrência editada, não da série.
 export function hasSeriesFieldChanges(payload: SeriesEditPayload, existing: Transaction): boolean {
   const categoryChanged = payload.custom_category_name
@@ -57,7 +58,10 @@ export function hasSeriesFieldChanges(payload: SeriesEditPayload, existing: Tran
   const subcategoryChanged =
     payload.subcategory_id !== undefined && payload.subcategory_id !== (existing.subcategory_id ?? null)
 
+  const cardChanged = payload.card_id !== undefined && payload.card_id !== existing.card_id
+
   return (
+    cardChanged ||
     stripInstallmentSuffix(payload.description) !== stripInstallmentSuffix(existing.description) ||
     payload.amount !== existing.amount ||
     payload.type !== existing.type ||

@@ -26,6 +26,7 @@ class TransactionCreate(BaseModel):
 
 
 class TransactionUpdate(BaseModel):
+    card_id: UUID | None = None
     description: str | None = Field(default=None, max_length=300)
     amount: Decimal | None = Field(default=None, gt=0)
     type: TransactionType | None = None

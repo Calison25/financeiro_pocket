@@ -297,7 +297,7 @@ class PostgresTransactionRepository:
                     date = $6, transaction_date = $7, is_scheduled = $8, scheduled_date = $9,
                     is_realized = $10, notes = $11, is_recurring = $12,
                     is_bill = $13, recurring_transaction_id = $14,
-                    installment_group_id = $15, subcategory_id = $16
+                    installment_group_id = $15, subcategory_id = $16, card_id = $17
                 WHERE id = $1
                 RETURNING *
                 """,
@@ -317,6 +317,7 @@ class PostgresTransactionRepository:
                 transaction.recurring_transaction_id,
                 transaction.installment_group_id,
                 transaction.subcategory_id,
+                transaction.card_id,
             )
         if row is None:
             return None
@@ -326,9 +327,9 @@ class PostgresTransactionRepository:
         self, transactions: list[Transaction], household_id: UUID
     ) -> list[Transaction]:
         """Atualiza os campos editáveis de várias transações em um único
-        UPDATE atômico via unnest. Não toca em card_id, recurring_transaction_id,
-        installment_group_id ou created_at — o vínculo com a série é imune
-        por construção. Escopado ao household do chamador (defesa em
+        UPDATE atômico via unnest (inclusive card_id, para a troca de meio de
+        pagamento). Não toca em recurring_transaction_id, installment_group_id
+        ou created_at — o vínculo com a série é imune por construção. Escopado ao household do chamador (defesa em
         profundidade além da checagem já feita no use case)."""
         if not transactions:
             return []
@@ -347,6 +348,7 @@ class PostgresTransactionRepository:
         is_recurring_list: list[bool] = []
         is_bill_list: list[bool] = []
         notes_list: list[str | None] = []
+        card_ids: list[UUID] = []
 
         for tx in transactions:
             ids.append(tx.id)
@@ -363,6 +365,7 @@ class PostgresTransactionRepository:
             is_recurring_list.append(tx.is_recurring)
             is_bill_list.append(tx.is_bill)
             notes_list.append(tx.notes)
+            card_ids.append(tx.card_id)
 
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
@@ -372,15 +375,18 @@ class PostgresTransactionRepository:
                     category_id = v.category_id, date = v.date, transaction_date = v.transaction_date,
                     is_scheduled = v.is_scheduled, scheduled_date = v.scheduled_date,
                     is_realized = v.is_realized, is_recurring = v.is_recurring,
-                    is_bill = v.is_bill, notes = v.notes, subcategory_id = v.subcategory_id
+                    is_bill = v.is_bill, notes = v.notes, subcategory_id = v.subcategory_id,
+                    card_id = v.card_id
                 FROM unnest($1::uuid[], $2::text[], $3::numeric[], $4::text[], $5::uuid[],
                             $6::date[], $7::date[], $8::boolean[], $9::date[], $10::boolean[],
-                            $11::boolean[], $12::boolean[], $13::text[], $14::uuid[])
+                            $11::boolean[], $12::boolean[], $13::text[], $14::uuid[],
+                            $16::uuid[])
                      AS v(id, description, amount, type, category_id, date, transaction_date,
                           is_scheduled, scheduled_date, is_realized, is_recurring, is_bill, notes,
-                          subcategory_id)
+                          subcategory_id, card_id)
                 WHERE t.id = v.id
                   AND t.card_id IN (SELECT id FROM cards WHERE household_id = $15)
+                  AND v.card_id IN (SELECT id FROM cards WHERE household_id = $15)
                 RETURNING t.*
                 """,
                 ids,
@@ -398,6 +404,7 @@ class PostgresTransactionRepository:
                 notes_list,
                 subcategory_ids,
                 household_id,
+                card_ids,
             )
         return [self._row_to_transaction(row) for row in rows]
 

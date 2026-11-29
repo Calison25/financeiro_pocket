@@ -87,9 +87,29 @@ async def _validated_subcategory_id(
     return subcategory_id
 
 
+async def _resolve_card_change(
+    update_data: dict, card_repo: CardRepository, household_id: UUID
+) -> None:
+    """Valida a troca de meio de pagamento (conta ou cartão) na edição.
+
+    A troca é livre entre contas e cartões do household; `card_id` nulo
+    significa "não alterar" e é descartado do payload.
+    """
+    if "card_id" not in update_data:
+        return
+    new_card_id = update_data["card_id"]
+    if new_card_id is None:
+        del update_data["card_id"]
+        return
+    card = await card_repo.get_by_id(new_card_id)
+    if card is None or card.household_id != household_id:
+        raise ForbiddenError("Acesso negado a este recurso")
+
+
 async def _resolve_update_data(
     data: TransactionUpdate,
     transaction: Transaction,
+    card_repo: CardRepository,
     category_repo: CategoryRepository,
     subcategory_repo: SubcategoryRepository,
     household_id: UUID,
@@ -104,6 +124,7 @@ async def _resolve_update_data(
     a subcategoria antiga.
     """
     update_data = data.model_dump(exclude_unset=True)
+    await _resolve_card_change(update_data, card_repo, household_id)
     if update_data.get("transaction_date", ...) is None:
         competence = update_data.get("date") or transaction.date
         update_data["transaction_date"] = competence_start(competence)
@@ -403,6 +424,7 @@ class UpdateTransactionUseCase:
         update_data = await _resolve_update_data(
             data,
             transaction,
+            self._card_repo,
             self._category_repo,
             self._subcategory_repo,
             household_id,
@@ -479,7 +501,8 @@ class UpdateTransactionGroupUseCase:
     que são só dela: `date`, `is_scheduled`, `scheduled_date` e `is_realized`
     (mesma paridade do PUT /{id} avulso). As outras ocorrências recebem
     apenas os campos de série (descrição-base com o sufixo de parcela de cada
-    uma, valor, tipo, categoria, subcategoria, notas, is_bill e a data real): `is_realized`
+    uma, valor, tipo, categoria, subcategoria, notas, is_bill, a data real e o
+    meio de pagamento, quando trocado): `is_realized`
     NÃO se propaga a elas — cada uma mantém seu próprio status de realização.
     `is_recurring` é sempre ignorado do payload, no alvo e nas demais: o
     vínculo com a série é estabelecido na criação e uma edição nunca pode
@@ -527,11 +550,15 @@ class UpdateTransactionGroupUseCase:
         update_data = await _resolve_update_data(
             data,
             transaction,
+            self._card_repo,
             self._category_repo,
             self._subcategory_repo,
             household_id,
         )
-        fields = _series_fields_from(transaction.model_copy(update=update_data))
+        fields = _series_fields_from(
+            transaction.model_copy(update=update_data),
+            card_id=update_data.get("card_id"),
+        )
         target = _apply_to_target(transaction, update_data, fields, ref.kind)
 
         from_date = competence_start(transaction.date) if scope == "future" else None
@@ -584,9 +611,16 @@ def _apply_to_target(
     )
 
 
-def _series_fields_from(transaction: Transaction) -> SeriesFields:
-    """Extrai da transação-alvo já atualizada os campos que a série herda."""
+def _series_fields_from(
+    transaction: Transaction, card_id: UUID | None = None
+) -> SeriesFields:
+    """Extrai da transação-alvo já atualizada os campos que a série herda.
+
+    `card_id` só é propagado quando a edição trocou o meio de pagamento; sem
+    ele, cada ocorrência mantém o seu.
+    """
     return SeriesFields(
+        card_id=card_id,
         description=strip_installment_suffix(transaction.description),
         amount=transaction.amount,
         type=transaction.type,

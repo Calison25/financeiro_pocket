@@ -168,6 +168,7 @@ export interface AddTransactionPayload {
 }
 
 export interface UpdateTransactionPayload {
+  card_id?: string
   description: string
   amount: number
   type: TransactionType
@@ -184,6 +185,8 @@ export function buildUpdateTransactionPayload(form: WizardForm, existing: Transa
   const isOther = isOtherCategory(form)
   const installmentSuffix = existing.description.match(/\s*\(\d+\/\d+\)$/)?.[0] ?? ""
   return {
+    // Só envia a origem quando mudou: em séries, a troca se propaga pelo escopo escolhido.
+    card_id: form.cardId !== existing.card_id ? form.cardId : undefined,
     description: form.description.trim() + installmentSuffix,
     amount: parseBRLToNumber(form.amount),
     type: form.type,

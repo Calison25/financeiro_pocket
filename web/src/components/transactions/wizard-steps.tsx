@@ -71,10 +71,9 @@ export function ValorStep({ form, patch, editMode }: StepProps & { editMode?: bo
 interface PagamentoStepProps extends StepProps {
   cards: Card[]
   banks: Bank[]
-  editMode?: boolean
 }
 
-export function PagamentoStep({ form, patch, cards, banks, editMode }: PagamentoStepProps) {
+export function PagamentoStep({ form, patch, cards, banks }: PagamentoStepProps) {
   const filteredCards = cards.filter((c) => (form.srcKind === "card" ? c.type === "CREDIT_CARD" : c.type === "CHECKING_ACCOUNT"))
 
   return (
@@ -86,7 +85,6 @@ export function PagamentoStep({ form, patch, cards, banks, editMode }: Pagamento
             type="button"
             className={`src-tab ${form.srcKind === "account" ? "active" : ""}`}
             onClick={() => patch({ srcKind: "account", cardId: "" })}
-            disabled={editMode}
           >
             <Icon name="account_balance" className="text-[14px]" /> Conta
           </button>
@@ -94,7 +92,6 @@ export function PagamentoStep({ form, patch, cards, banks, editMode }: Pagamento
             type="button"
             className={`src-tab ${form.srcKind === "card" ? "active" : ""}`}
             onClick={() => patch({ srcKind: "card", cardId: "" })}
-            disabled={editMode}
           >
             <Icon name="credit_card" className="text-[14px]" /> Cartão
           </button>
@@ -112,8 +109,7 @@ export function PagamentoStep({ form, patch, cards, banks, editMode }: Pagamento
                   key={c.id}
                   type="button"
                   className={`src-item ${form.cardId === c.id ? "active" : ""}`}
-                  onClick={editMode ? undefined : () => patch({ cardId: c.id })}
-                  disabled={editMode && form.cardId !== c.id}
+                  onClick={() => patch({ cardId: c.id })}
                 >
                   <div className="bi sm" style={{ background: bank?.color ?? "var(--c-porto)" }}>
                     {bank?.name?.slice(0, 2).toUpperCase() ?? "?"}
@@ -127,7 +123,6 @@ export function PagamentoStep({ form, patch, cards, banks, editMode }: Pagamento
         </div>
       </div>
       {isRefund(form) && <span className="help">Receita em cartão é registrada como estorno e abate a fatura do mês.</span>}
-      {editMode && <span className="help">A origem não pode ser alterada na edição.</span>}
     </div>
   )
 }

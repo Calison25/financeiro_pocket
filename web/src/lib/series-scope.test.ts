@@ -34,6 +34,12 @@ describe("hasSeriesFieldChanges", () => {
   it("remover a subcategoria conta como mudança de série", () => {
     expect(hasSeriesFieldChanges({ ...unchanged, subcategory_id: null }, existing)).toBe(true)
   })
+  it("troca de meio de pagamento conta como mudança de série", () => {
+    expect(hasSeriesFieldChanges({ ...unchanged, card_id: "c2" }, { ...existing, card_id: "c1" })).toBe(true)
+  })
+  it("payload sem card_id não conta como mudança", () => {
+    expect(hasSeriesFieldChanges(unchanged, { ...existing, card_id: "c1" })).toBe(false)
+  })
   it("payload sem subcategoria não conta como mudança", () => {
     const { subcategory_id: _omit, ...withoutSubcategory } = unchanged
     void _omit

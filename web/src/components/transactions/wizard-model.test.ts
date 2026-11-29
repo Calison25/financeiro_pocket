@@ -135,6 +135,22 @@ describe("payloads com subcategoria", () => {
   })
 })
 
+describe("buildUpdate com troca de meio de pagamento", () => {
+  const filled: WizardForm = { ...base, amount: "10,00", description: "Mercado", cardId: "c1", categoryId: "cat1" }
+
+  it("envia o novo card_id quando a origem mudou", () => {
+    expect(buildUpdateTransactionPayload({ ...filled, cardId: "c2" }, transaction()).card_id).toBe("c2")
+  })
+  it("omite card_id quando a origem não mudou", () => {
+    expect(buildUpdateTransactionPayload(filled, transaction()).card_id).toBeUndefined()
+  })
+  it("receita em cartão (estorno) de transação antiga envia tipo e novo cartão", () => {
+    const payload = buildUpdateTransactionPayload({ ...filled, type: "INCOME", srcKind: "card", cardId: "cc1" }, transaction())
+    expect(payload.type).toBe("INCOME")
+    expect(payload.card_id).toBe("cc1")
+  })
+})
+
 describe("wizardFormFromTransaction", () => {
   it("pré-carrega a subcategoria", () => {
     expect(wizardFormFromTransaction(transaction({ subcategory_id: "s1" }), []).subcategoryId).toBe("s1")

@@ -111,8 +111,12 @@ def series_ref_of(tx: "Transaction") -> SeriesRef | None:
 
 
 class SeriesFields(BaseModel):
-    """Campos que se propagam para as demais ocorrências de uma série."""
+    """Campos que se propagam para as demais ocorrências de uma série.
 
+    `card_id` ausente (None) mantém o meio de pagamento de cada ocorrência.
+    """
+
+    card_id: UUID | None = None
     description: str
     amount: Decimal
     type: TransactionType
@@ -140,6 +144,7 @@ def apply_series_fields(
     )
     return tx.model_copy(
         update={
+            "card_id": fields.card_id or tx.card_id,
             "description": fields.description + installment_suffix_of(tx.description),
             "amount": fields.amount,
             "type": fields.type,
